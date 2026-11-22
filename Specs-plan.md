@@ -14,7 +14,7 @@ Minha proposta é transformar o Ultron-Requests em uma plataforma desktop de int
 
 O projeto terá uma característica central: **não depender de um único modelo, fornecedor, agente de programação ou mecanismo de armazenamento.**
 
-Isso significa que Claude Code, Kiro, OpenCode, APIs de LLM, modelos locais, Obsidian, SQLite e Chroma poderão coexistir, cada um com uma responsabilidade específica.
+Isso significa que Claude Code, Kiro, OpenCode, APIs de LLM, modelos locais, SQLite e um vault Markdown (Obsidian) poderão coexistir, cada um com uma responsabilidade específica.
 
 Vou estabelecer uma arquitetura-base com decisões recomendadas, requisitos funcionais, módulos, contratos e fases de implementação. Ela será a referência para as futuras specs de desenvolvimento.
 
@@ -87,7 +87,7 @@ Camada de inteligência responsável por raciocínio, planejamento, seleção de
 
 **02. Memory Engine**
 
-Sistema de memória de longo prazo, episódica, semântica e procedural, integrando SQLite, Chroma e Obsidian.
+Sistema de memória de longo prazo, episódica, semântica e procedural, integrando SQLite e um vault Markdown (Obsidian).
 
 [Codex Windows Computer Use 指南 | Mason AI Lab](https://images.openai.com/static-rsc-4/3EHW9ZcVOrSJ-PJqr86nsWFrOrOcYXELd1jhFg5WpggIWTDsMizpy0uPy2HwNWHEqddXEdWAVetwTG_3TPPE6v7WpZFZ9650LsMxbPWEZvw1nL6EblScA5QMuzX7i-23ucOtoXgvQntRTY8lCJFblI91y_4XShzF1KYSY-C9h1E?purpose=inline)
 
@@ -111,7 +111,7 @@ Manifesto, permissões, aprovação humana, isolamento de execução, auditoria 
 
 **06. User Experience**
 
-Dashboard, chat, Floating Companion, monitoramento, notificações e interface de administração.
+Dashboard, chat, interface de voz, Floating Companion, monitoramento, notificações e interface de administração.
 
 # **3. Arquitetura geral do sistema**
 
@@ -130,7 +130,7 @@ O sistema terá quatro fronteiras principais:
 
 **Tauri v2 + React + TypeScript**
 
-Dashboard · Chat · Floating Companion · Notifications
+Dashboard · Chat · Voice · Floating Companion · Notifications
 
 ## **ULTRON CORE**
 
@@ -180,11 +180,7 @@ Computer Use · Filesystem · Windows · Processes
 
 Estado
 
-**Chroma**
-
-Vetores
-
-**Obsidian**
+**Vault (Obsidian)**
 
 Conhecimento
 
@@ -201,8 +197,9 @@ Eu organizaria o backend em crates internos, mesmo que inicialmente todos esteja
 | `ultron-providers`    | Interfaces e registro dos provedores |
 | `ultron-memory`       | Abstração unificada de memória       |
 | `ultron-storage`      | Persistência SQLite e repositórios   |
-| `ultron-knowledge`    | Embeddings, Chroma e recuperação     |
+| `ultron-knowledge`    | Vault, FTS5, grafo e recuperação     |
 | `ultron-desktop`      | Automação e integração com o sistema |
+| `ultron-voice`        | Captura, transcrição e síntese de voz |
 | `ultron-security`     | Manifesto e políticas                |
 | `ultron-events`       | Eventos e comunicação interna        |
 | `ultron-mcp`          | Servidor e cliente MCP               |
@@ -543,35 +540,23 @@ Por exemplo, um agente pode ter acesso de leitura à memória do AMOTIF sem ter 
 
 # **6. Memory Engine — armazenamento, recuperação e conhecimento**
 
-Aqui consolidamos os três mecanismos de armazenamento sem tratá-los como concorrentes.
+Aqui consolidamos os mecanismos de armazenamento sem tratá-los como concorrentes.
 
 Minha decisão:
 
 **SQLite**
 
-Base operacional
+Base operacional e índice
 
-Fonte de verdade dos registros estruturados do Ultron.
+Fonte de verdade dos registros estruturados do Ultron e índice reconstruível do vault (FTS5 + grafo de links).
 
-**ChromaDB**
+**Vault Markdown (Obsidian)**
 
-Índice semântico
+Conhecimento
 
-Embeddings, busca contextual e recuperação vetorial.
+Fonte de verdade do conhecimento: notas legíveis, editáveis e navegáveis pelos agentes.
 
-**Obsidian**
-
-Conector opcional
-
-Memória legível, editável e sincronizada em Markdown.
-
-Essa distinção é importante porque Chroma já possui armazenamento persistente próprio e utiliza SQLite internamente, mas isso não transforma o banco interno do Chroma em um substituto adequado para a base transacional do Ultron.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://cookbook.chromadb.dev\&sz=32)
-
-Chroma Cookbook+1
-
-
+O projeto não utiliza banco vetorial. A navegação de informações é feita por busca textual (FTS5) e pelo grafo de links do vault. Busca vetorial poderá ser adicionada no futuro como uma tabela `sqlite-vec` no mesmo banco, sem servidor adicional (ver 6.2.5).
 
 ## **6.1 SQLite — dados estruturados**
 
@@ -608,105 +593,88 @@ permissions
 memory_items
 memory_chunks
 memory_relations
-embedding_profiles
-sync_jobs
+notes
+note_headings
+note_tags
+graph_nodes
+graph_edges
+notes_fts
+index_jobs
 audit_events
 ```
 
 Eu utilizaria migrações versionadas e transações explícitas.
 
-Para buscas textuais, avaliaria SQLite FTS5. Dessa forma, o sistema consegue recuperar informações por termos exatos sem depender de embeddings.
+Para buscas textuais, utilizaria SQLite FTS5. Dessa forma, o sistema recupera informações por termos exatos sem depender de embeddings.
 
-## **6.2 Chroma — busca vetorial**
+## **6.2 Índice do vault — FTS5 e grafo de conhecimento**
 
-O Chroma armazenará índices derivados dos registros de memória.
+O vault é uma pasta de arquivos `.md`. O Ultron não depende do Obsidian instalado: ele lê e indexa arquivos, e o Obsidian é apenas a interface humana de edição.
 
-Arquitetura proposta:
+O agente não percorre o vault abrindo arquivos às cegas. Ele navega pelo índice no SQLite e lê do disco apenas o trecho necessário.
 
-```
-Memory Engine
-    |
-    v
-Embedding Provider
-    |
-    v
-Chroma Adapter
-    |
-    v
-Chroma Server Local
-    |
-    v
-Persistent Storage
-```
+### **6.2.1 Indexação**
 
-O Core não deve escrever diretamente nos arquivos internos do Chroma.
-
-O servidor será gerenciado pelo Process Manager e acessado pela interface HTTP local. O ecossistema Chroma documenta clientes HTTP, incluindo implementação Rust de terceiros; portanto, podemos escolher um cliente Rust compatível ou implementar um adapter HTTP próprio.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://cookbook.chromadb.dev\&sz=32)
-
-Chroma Cookbook+1
-
-
-
-### **Coleções iniciais**
-
-| Collection          | Conteúdo                              |
-| ------------------- | ------------------------------------- |
-| `user_memories`     | Preferências e contexto persistente   |
-| `project_knowledge` | Conhecimentos técnicos e decisões     |
-| `agent_episodes`    | Experiências e atividades dos agentes |
-| `procedural_memory` | Procedimentos e fluxos recorrentes    |
-| `task_memories`     | Contexto consolidado de tarefas       |
-
-Cada registro terá metadados:
+Um watcher (crate `notify`) acompanha o vault. Cada arquivo alterado é identificado por hash de conteúdo e reprocessado incrementalmente.
 
 ```
-{
-  "memory_id": "uuid",
-  "project_id": "amotif",
-  "memory_type": "architecture_decision",
-  "source_type": "user_confirmed",
-  "source_id": "session-123",
-  "provider_id": "claude-code",
-  "confidence": 1.0,
-  "importance": 9,
-  "created_at": "2026-11-21T15:00:00Z",
-  "embedding_profile": "local-v1"
-}
+notes         (id, path, title, project_id, type, hash, updated_at)
+note_headings (note_id, level, text, start_line, end_line)
+note_tags     (note_id, tag)
+graph_nodes   (id, kind, ref, source)          -- source: vault | graphify
+graph_edges   (from_node, to_node, relation, provenance)
+notes_fts     (FTS5: title, aliases, headings, body)
 ```
 
-A dimensão dos vetores, o modelo de embeddings e a métrica de distância devem ser associados ao perfil de indexação. Uma troca de modelo incompatível exigirá reindexação, e não apenas mudar a configuração.&#x20;
+- Tokenizer FTS5 `unicode61 remove_diacritics 2`, para que "autenticação" e "autenticacao" sejam equivalentes.
+- Frontmatter YAML (`memory_id`, `project`, `type`, `aliases`, `tags`) é indexado junto ao corpo.
+- Wikilinks `[[...]]` geram arestas com `provenance = explicit`. Relações sugeridas por LLM geram arestas com `provenance = inferred`.
+- O índice é derivado do vault e pode ser reconstruído a qualquer momento.
 
-[image](https://www.google.com/s2/favicons?domain=https://cookbook.chromadb.dev\&sz=32)
+### **6.2.2 Ferramentas de navegação**
 
-Chroma Cookbook+1
+Expostas pelo Tool Runtime (Native Mode) e pelo MCP Server (Claude Code, Kiro e demais agentes):
 
+| Ferramenta                      | Retorno                                          |
+| ------------------------------- | ------------------------------------------------ |
+| `vault_search(query, project?)` | Top N notas com trecho e heading correspondente  |
+| `vault_outline(path)`           | Árvore de headings, sem corpo                    |
+| `vault_read(path, heading?)`    | Nota inteira ou apenas uma seção                 |
+| `vault_links(path)`             | Links de saída e backlinks                       |
+| `vault_list(dir)`               | Notas de uma pasta, com título e tipo            |
 
+Todas aplicam escopo por projeto e registram as leituras em `audit_events`.
 
-### **Embedding Provider**
+### **6.2.3 Estratégia de navegação**
 
-O provedor de embeddings será independente do provedor de raciocínio.
+Revelação progressiva: buscar, ver trechos, ler a seção, seguir links.
 
-Pode utilizar modelos locais ou serviços externos.
+Exemplo, para uma alteração de autenticação no AMOTIF:
 
-Funcionalidades:
+1. O Core injeta `Projects/AMOTIF/Overview.md` como contexto inicial do projeto.
+2. O agente chama `vault_search("autenticação", project=amotif)`.
+3. Lê apenas a seção relevante com `vault_read("Decisions.md", heading="Auth")`.
+4. Segue `[[Fastify Plugins]]` com `vault_links` até o procedimento relacionado.
 
-- Geração de embeddings.
-- Configuração de modelos.
-- Controle de dimensão.
-- Versionamento do perfil.
-- Processamento em lote.
-- Cache.
-- Reindexação.
-- Tratamento de falhas.
-- Execução assíncrona.
+Nas sessões gerenciadas do Claude Code, um hook `PreToolUse` antes de Glob/Grep pode sugerir a consulta ao índice do vault primeiro.
 
-Não usaria o LLM principal para gerar embeddings por padrão. São responsabilidades diferentes.
+### **6.2.4 Integração com graphify**
+
+Para repositórios de código, o Ultron não reimplementa a extração de grafo. Quando existir um `graph.json` gerado pelo graphify, ele é importado para `graph_nodes` e `graph_edges` com `source = graphify`. Assim, código e conhecimento são navegados pelas mesmas ferramentas.
+
+### **6.2.5 Limitações e evolução**
+
+Busca textual não cobre consultas em que as palavras não coincidem com o texto da nota. Mitigações:
+
+- Expansão de consulta pelo LLM (sinônimos, termos em PT/EN) antes de `vault_search`.
+- `aliases` e `tags` no frontmatter.
+- Navegação pelo grafo a partir de notas próximas.
+
+Se isso se mostrar insuficiente, a evolução prevista é uma tabela `sqlite-vec` no mesmo banco, com embeddings gerados dentro do processo. Isso não exige servidor adicional nem altera a divisão de responsabilidades.
 
 ## **6.3 Obsidian — integração humana**
 
-O Obsidian será um conector, não uma dependência do sistema.
+O Obsidian será a interface humana do vault, não uma dependência do sistema.
 
 Através dele, o usuário poderá:
 
@@ -715,7 +683,7 @@ Através dele, o usuário poderá:
 - Consultar decisões.
 - Criar novas notas.
 - Importar documentação.
-- Revisar informações geradas pelo Ultron.
+- Revisar informações propostas pelo Ultron.
 
 Estrutura sugerida:
 
@@ -736,19 +704,31 @@ Ultron-Vault/
 │   ├── Technical/
 │   └── General/
 │
-├── Agents/
-│   ├── Claude-Code.md
-│   ├── Kiro.md
-│   └── OpenCode.md
-│
 ├── Procedures/
-├── Journal/
+│
+├── Ultron/
+│   ├── Agents/
+│   ├── Journal/
+│   └── Episodes/
+│
 └── Inbox/
 ```
 
-O Memory Engine será o responsável por importar notas, analisar alterações e sincronizar conteúdos selecionados.
+### **Propriedade por pasta**
 
-**Regra essencial:** uma alteração no SQLite nunca deve sobrescrever silenciosamente uma edição manual feita no Obsidian. Precisamos de hash de conteúdo, versionamento e resolução de conflitos.
+Não haverá sincronização bidirecional. Cada pasta tem um único dono:
+
+| Pasta                                             | Dono          | Comportamento do Ultron                              |
+| ------------------------------------------------- | ------------- | ---------------------------------------------------- |
+| `User/`, `Projects/`, `Knowledge/`, `Procedures/` | Usuário       | Somente leitura e indexação                          |
+| `Ultron/`                                         | Ultron        | Escrita; o usuário apenas lê                         |
+| `Inbox/`                                          | Ultron propõe | Cria a nota; o usuário revisa e move para sua pasta  |
+
+Quando o Ultron precisa registrar conhecimento consolidado, ele cria uma proposta em `Inbox/`. Quando o usuário move ou edita a nota, ela é reindexada.
+
+Isso também implementa a proveniência: conteúdo nas pastas do usuário é validado; conteúdo em `Inbox/` é inferido.
+
+**Regra essencial:** o Ultron nunca escreve em pastas pertencentes ao usuário. Não há resolução de conflitos porque não há escrita concorrente.
 
 ## **7. Memória cognitiva: como o Ultron vai aprender com as experiências**
 
@@ -799,7 +779,7 @@ Exemplos:
 - Convenções de código.
 - Informações técnicas validadas.
 
-É a categoria que mais se beneficia do Chroma.
+É a categoria que mais se beneficia do vault e do grafo de links.
 
 ### **7.4 Procedural Memory — memória procedural**
 
@@ -835,7 +815,7 @@ Transformar episódios em conhecimento reutilizável.
 
 **Persistência**
 
-SQLite + Chroma + Obsidian, conforme configuração.
+SQLite + vault, conforme configuração.
 
 O sistema deve distinguir:
 
@@ -1316,6 +1296,102 @@ Mas precisará apresentar visualmente quando uma operação estiver sendo realiz
 
 O usuário também poderá selecionar um provedor específico ou deixar o Ultron decidir, conforme uma política configurada.
 
+## **11.5 Interface de voz**
+
+O usuário poderá falar com o Ultron e ouvir as respostas com uma voz personalizada.
+
+A voz é uma modalidade de entrada e saída do chat, não um módulo de inteligência: o texto transcrito entra no mesmo fluxo do Orchestrator que uma mensagem digitada.
+
+### **Fluxo**
+
+```
+MICROPHONE (push-to-talk)
+      |
+      v
+AUDIO CAPTURE (cpal)
+      |
+      v
+VAD (detecção de fala)
+      |
+      v
+STT PROVIDER
+      |
+      v
+TRANSCRIPT (revisável antes do envio, opcional)
+      |
+      v
+ORCHESTRATOR
+      |
+      v
+RESPONSE TEXT
+      |
+      v
+TTS PROVIDER (voice profile)
+      |
+      v
+AUDIO PLAYBACK (rodio)
+```
+
+### **Entrada — Speech-to-Text**
+
+- Ativação por atalho global (push-to-talk) no dashboard e no Floating Companion.
+- Escuta contínua desativada por padrão. Wake word fica como extensão futura.
+- Provider padrão local: whisper.cpp via crate `whisper-rs`, com suporte a português e aceleração por GPU quando disponível.
+- Providers por API (OpenAI-compatible) como alternativa opt-in.
+- Modelo carregado sob demanda e descarregado após período ocioso, para manter o consumo de RAM baixo.
+- Transcrição parcial exibida no chat enquanto o usuário fala.
+- Áudio bruto não é persistido por padrão; apenas a transcrição é salva em `messages`.
+
+### **Saída — Text-to-Speech com voz personalizada**
+
+A voz do Ultron será criada pelo usuário na ferramenta de voz instalada localmente (Voice Studio), salva e registrada no Ultron como um **voice profile**.
+
+O Ultron não treina nem gera vozes. Ele apenas invoca o motor configurado com o perfil escolhido, quando o usuário quiser.
+
+Contrato:
+
+```
+#[async_trait]
+pub trait TtsProvider: Send + Sync {
+    async fn capabilities(&self) -> ProviderResult<TtsCapabilities>;
+
+    async fn list_voices(&self) -> ProviderResult<Vec<VoiceProfile>>;
+
+    async fn synthesize(
+        &self,
+        text: &str,
+        voice_id: &str,
+    ) -> ProviderResult<AudioStream>;
+
+    async fn cancel(&self) -> ProviderResult<()>;
+}
+```
+
+Adaptadores previstos:
+
+| Adaptador    | Integração                                                             |
+| ------------ | ---------------------------------------------------------------------- |
+| `local_cli`  | Executa o motor local por linha de comando com template de argumentos  |
+| `local_http` | Chama um endpoint HTTP local exposto pela ferramenta de voz            |
+| `voice_file` | Usa um modelo de voz salvo em disco com um runtime compatível          |
+| `cloud_api`  | Provedor externo, opt-in                                               |
+
+O adaptador definitivo será escolhido na Fase 0, conforme a interface que o Voice Studio expõe.
+
+Funcionalidades:
+
+- Múltiplos voice profiles, com seleção por contexto (ex.: voz do Ultron para respostas curtas, voz neutra para leituras longas).
+- Síntese por sentença, iniciando a reprodução antes de a resposta completa terminar.
+- Interrupção imediata ao falar ou pressionar o atalho (barge-in).
+- Modos de saída: somente texto, voz sob demanda e voz automática.
+- Código, tabelas e respostas longas não são lidos integralmente; o Ultron lê um resumo.
+
+### **Segurança da voz**
+
+- Um comando por voz tem o mesmo nível de autorização de uma mensagem digitada. Operações L2 continuam exigindo aprovação explícita na interface, nunca por voz.
+- O microfone só é aberto por ação do usuário, com indicador visual permanente durante a captura.
+- Voice profiles são assets locais do usuário e não são distribuídos com o projeto open source.
+
 # **12. Event System — comunicação e rastreabilidade**
 
 O Core será orientado a eventos.
@@ -1363,6 +1439,11 @@ memory.consolidated
 desktop.screen_captured
 desktop.action_requested
 desktop.action_executed
+
+voice.capture_started
+voice.transcribed
+voice.speech_started
+voice.speech_interrupted
 
 security.policy_violation
 security.permission_denied
@@ -1427,16 +1508,27 @@ default = "claude-code"
 [memory]
 enabled = true
 operational_backend = "sqlite"
-semantic_backend = "chroma"
-obsidian_enabled = false
+search = "fts5"
 
-[memory.embeddings]
-provider = "local"
-model = "configured-model"
+[memory.vault]
+enabled = false
+path = "~/Ultron-Vault"
+watch = true
+graphify_import = true
 
 [desktop]
 computer_use_enabled = false
 screen_capture_enabled = true
+
+[voice]
+input_enabled = false
+push_to_talk_shortcut = "Ctrl+Space"
+stt_provider = "whisper-local"
+stt_model = "configured-model"
+stt_language = "pt"
+output_mode = "on_demand"
+tts_provider = "local_cli"
+voice_profile = "ultron"
 
 [security]
 default_policy = "assisted"
@@ -1496,9 +1588,9 @@ specs/
 ├── 04-memory/
 │   ├── MEMORY_ENGINE.md
 │   ├── SQLITE_STORAGE.md
-│   ├── CHROMA_INTEGRATION.md
+│   ├── VAULT_INDEX.md
 │   ├── OBSIDIAN_CONNECTOR.md
-│   ├── EMBEDDINGS.md
+│   ├── KNOWLEDGE_GRAPH.md
 │   └── MEMORY_LIFECYCLE.md
 │
 ├── 05-integration/
@@ -1521,6 +1613,7 @@ specs/
 │   ├── DASHBOARD.md
 │   ├── CHAT.md
 │   ├── COMPANION.md
+│   ├── VOICE.md
 │   └── AGENT_MONITOR.md
 │
 ├── 09-quality/
@@ -1600,8 +1693,8 @@ Organizaria os requisitos por subsistema.
 | FR-006 | Recuperação de sessões           | P0         |
 | FR-007 | Planos de execução               | P1         |
 | FR-008 | Aprovação de operações           | P1         |
-| FR-009 | Integração Chroma                | P1         |
-| FR-010 | Recuperação semântica            | P1         |
+| FR-009 | Indexação do vault (FTS5)        | P1         |
+| FR-010 | Navegação por grafo de links     | P1         |
 | FR-011 | Servidor MCP                     | P1         |
 | FR-012 | Observação via hooks             | P1         |
 | FR-013 | Monitor de agentes               | P1         |
@@ -1612,6 +1705,8 @@ Organizaria os requisitos por subsistema.
 | FR-018 | Coordenação multiagente          | P2         |
 | FR-019 | Memória procedural               | P3         |
 | FR-020 | Autonomia avançada               | P3         |
+| FR-021 | Entrada por voz (STT)            | P2         |
+| FR-022 | Saída por voz personalizada (TTS)| P2         |
 
 Legenda:
 
@@ -1650,7 +1745,7 @@ O primeiro MVP só será considerado funcional quando conseguir:
 7. Aplicar uma política de autorização antes de uma operação controlada.
 8. Exibir sessões, eventos e estado na interface.
 9. Recuperar o estado após encerramento inesperado.
-10. Funcionar sem Chroma e sem Obsidian habilitados.
+10. Funcionar sem o vault habilitado.
 
 Os demais sistemas de memória serão extensões, não pré-requisitos para iniciar a aplicação.
 
@@ -1658,7 +1753,7 @@ Os demais sistemas de memória serão extensões, não pré-requisitos para inic
 
 O usuário precisa conseguir escolher como deseja utilizar a memória.
 
-Não faria o Chroma ou o Obsidian serem obrigatórios.
+O vault não será obrigatório.
 
 **Perfil 1 — Local Core**
 
@@ -1668,55 +1763,27 @@ SQLite
 
 Ativo
 
-Somente armazenamento estruturado, histórico e busca textual.
+Armazenamento estruturado, histórico e busca textual sobre os registros de memória.
 
-**Perfil 2 — Semantic Memory**
+**Perfil 2 — Knowledge Vault**
 
-SQLite
-
-Ativo
-
-ChromaDB
-
-Ativo
-
-Memória vetorial e recuperação semântica.
-
-**Perfil 3 — Knowledge Vault**
+Recomendado
 
 SQLite
 
 Ativo
 
-Obsidian
+Vault (Obsidian)
 
 Ativo
 
-Memória estruturada e notas Markdown sincronizadas.
+Memória estruturada, notas Markdown indexadas (FTS5) e grafo de links navegável pelos agentes.
 
-**Perfil 4 — Full Cognitive Memory**
+**Minha recomendação é o Perfil 2, com o vault desacoplado do Core.**
 
-Completo
+Isso permite ao usuário começar somente com SQLite e habilitar o vault posteriormente.
 
-&#x20;SQLite
-
-Ativo
-
-&#x20;ChromaDB
-
-Ativo
-
-&#x20;Obsidian
-
-Ativo
-
-Todos os mecanismos integrados.
-
-**Minha recomendação é o Perfil 4 como configuração recomendada, mas com os três mecanismos desacoplados.**
-
-Isso permite ao usuário começar somente com SQLite e posteriormente habilitar busca semântica ou integração com Obsidian.
-
-Uma regra de integridade: o banco SQLite do Ultron será a fonte de verdade operacional; o Chroma será um índice reconstruível; o Obsidian será uma fonte/conector de conhecimento humano com sincronização versionada.
+Uma regra de integridade: o SQLite do Ultron é a fonte de verdade operacional; o vault é a fonte de verdade do conhecimento; o índice FTS5 e o grafo no SQLite são derivados do vault e reconstruíveis.
 
 # **17. Roadmap completo de implementação**
 
@@ -1729,8 +1796,9 @@ Não tentaria implementar todos os módulos simultaneamente. O ideal é desenvol
    Preparação
    - Validar integração Claude Code.
    - Provar comunicação com ACP do Kiro.
-   - Testar gerenciamento do Chroma local.
+   - Validar watcher e indexação FTS5 do vault.
    - Verificar cobertura de `computer-use-rs`.
+   - Validar STT em PT-BR e a integração com o Voice Studio.
    - Definir contratos dos providers.
    - Fechar threat model e permissões.
 
@@ -1771,12 +1839,12 @@ Não tentaria implementar todos os módulos simultaneamente. O ideal é desenvol
    - Memória de trabalho.
    - Memória episódica.
    - SQLite repositories.
-   - Embedding Provider.
-   - Chroma local.
-   - Busca híbrida.
+   - Indexação do vault (watcher + FTS5).
+   - Grafo de links.
+   - Busca textual + navegação por grafo.
    - Recuperação contextual.
 
-   Entrega: memória persistente e semântica.
+   Entrega: memória persistente e navegável.
 6. **Fase 5 — Agent Ecosystem**
    - Observação de processos.
    - Hooks do Claude Code.
@@ -1788,9 +1856,9 @@ Não tentaria implementar todos os módulos simultaneamente. O ideal é desenvol
    Entrega: Ultron supervisionando agentes externos.
 7. **Fase 6 — Knowledge Integration**
    - Obsidian Connector.
-   - Importação e exportação.
-   - Resolução de conflitos.
-   - Sincronização incremental.
+   - Propriedade por pasta e fluxo de Inbox.
+   - Importação do graphify.
+   - Hook de navegação nas sessões do Claude Code.
    - Consolidação de conhecimento.
 
    Entrega: integração com um cofre de conhecimento editável.
@@ -1804,24 +1872,34 @@ Não tentaria implementar todos os módulos simultaneamente. O ideal é desenvol
    - Human-in-the-loop.
 
    Entrega: controle real do sistema operacional.
-9. **Fase 8 — Kiro Provider**
-   - Cliente ACP.
-   - Negociação de capacidades.
-   - Sessões e streaming.
-   - Tratamento de permissões.
-   - Integração com Memory Engine.
-   - Verificação das condições oficiais de utilização.
+9. **Fase 8 — Voice Interface**
+   - Captura de áudio e push-to-talk global.
+   - VAD.
+   - STT local (whisper.cpp).
+   - Integração da transcrição com o chat.
+   - TtsProvider e voice profiles.
+   - Adaptador do Voice Studio.
+   - Reprodução por sentença e interrupção.
 
-   Entrega: Kiro integrado como provedor de agente.
-10. **Fase 9 — Advanced Intelligence**
-    - Multi-agent orchestration.
-    - Memória procedural.
-    - Consolidação automática.
-    - Delegação.
-    - Planejamento avançado.
-    - Floating Companion.
+   Entrega: conversa por voz com a voz personalizada do Ultron.
+10. **Fase 9 — Kiro Provider**
+    - Cliente ACP.
+    - Negociação de capacidades.
+    - Sessões e streaming.
+    - Tratamento de permissões.
+    - Integração com Memory Engine.
+    - Verificação das condições oficiais de utilização.
 
-    Entrega: plataforma integrada de inteligência pessoal.
+    Entrega: Kiro integrado como provedor de agente.
+11. **Fase 10 — Advanced Intelligence**
+     - Multi-agent orchestration.
+     - Memória procedural.
+     - Consolidação automática.
+     - Delegação.
+     - Planejamento avançado.
+     - Floating Companion.
+
+     Entrega: plataforma integrada de inteligência pessoal.
 
 A ordem não é aleatória. Por exemplo, desenvolver a interface de monitoramento antes de existir um modelo consistente de eventos tende a gerar retrabalho. Da mesma forma, implementar memória sem uma identidade clara de sessões e projetos resulta em registros pouco úteis.
 
@@ -1850,6 +1928,7 @@ ultron-requests/
 │   ├── ultron-storage/
 │   ├── ultron-knowledge/
 │   ├── ultron-desktop/
+│   ├── ultron-voice/
 │   ├── ultron-security/
 │   ├── ultron-mcp/
 │   └── ultron-audit/
@@ -1861,8 +1940,9 @@ ultron-requests/
 │   ├── llm-anthropic/
 │   ├── llm-openai/
 │   ├── llm-ollama/
-│   ├── chroma/
-│   ├── obsidian/
+│   ├── vault/
+│   ├── stt-whisper/
+│   ├── tts-local/
 │   └── computer-use/
 │
 ├── resources/
@@ -1896,7 +1976,7 @@ Não quero que o projeto tenha apenas testes de funções isoladas. Precisamos t
 | ----------------- | --------------------------------------- |
 | Unitários         | Regras e operações individuais          |
 | Contract tests    | Compatibilidade dos providers           |
-| Integration tests | SQLite, Chroma, MCP e processos         |
+| Integration tests | SQLite, vault, MCP e processos          |
 | Security tests    | Permissões, caminhos e autorização      |
 | Recovery tests    | Reinicialização e sessões interrompidas |
 | E2E               | Fluxos completos da aplicação           |
@@ -1905,25 +1985,20 @@ Não quero que o projeto tenha apenas testes de funções isoladas. Precisamos t
 ### **Cenários críticos**
 
 1. Claude Code encerra inesperadamente durante uma tarefa.
-2. O Chroma fica indisponível enquanto uma conversa está ativa.
+2. A pasta do vault fica inacessível enquanto uma conversa está ativa.
 3. Uma chave API é inválida.
 4. Um agente solicita uma operação não autorizada.
 5. O usuário fecha o dashboard durante uma execução.
 6. Uma sessão é retomada após reinicialização.
 7. Duas sessões tentam acessar o mesmo contexto.
-8. Uma nota é alterada externamente pelo Obsidian durante a sincronização.
+8. Uma nota é alterada externamente pelo Obsidian durante a indexação.
 9. Um provedor deixa de oferecer uma capacidade anteriormente disponível.
 10. Um agente retorna conteúdo malicioso ou instruções que tentam alterar as políticas.
+11. Um áudio reproduzido por outra fonte tenta disparar um comando por voz.
 
-O sistema precisa falhar de maneira controlada. Por exemplo, a indisponibilidade do Chroma não deve impedir a recuperação das sessões no SQLite.
+O sistema precisa falhar de maneira controlada. Por exemplo, a indisponibilidade do vault não deve impedir a recuperação das sessões no SQLite.
 
-Também exigiria testes específicos de concorrência e integridade para o armazenamento vetorial. O Chroma não suporta escritores concorrentes em processos diferentes compartilhando o mesmo diretório local; por isso, a arquitetura deve utilizar um único servidor responsável pelas escritas.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://cookbook.chromadb.dev\&sz=32)
-
-Chroma Cookbook+1
-
-
+Também exigiria testes específicos de concorrência e integridade para o SQLite: modo WAL, um único escritor (task dedicada no Core) e reconstrução completa do índice do vault a partir dos arquivos.
 
 # **20. Decisões arquiteturais que considero consolidadas**
 
@@ -1944,11 +2019,12 @@ Estas seriam minhas decisões recomendadas para a primeira versão da especifica
 | Kiro                    | Integração futura via ACP                |
 | OpenCode                | Provider adicional                       |
 | Memória operacional     | SQLite                                   |
-| Busca semântica         | ChromaDB                                 |
-| Memória editável        | Obsidian opcional                        |
-| Embeddings              | Provider independente                    |
+| Busca                   | FTS5 + grafo de links                    |
+| Conhecimento            | Vault Markdown (Obsidian)                |
+| Embeddings              | Fora do MVP (sqlite-vec futuro)          |
 | Comunicação com agentes | MCP + ACP + Hooks + SDK                  |
 | Desktop automation      | computer-use-rs                          |
+| Voz                     | whisper.cpp (STT) + TTS local plugável   |
 | Segurança               | Policy Engine determinístico             |
 | Interface               | Dashboard + Floating Companion           |
 | Persistência            | Local-first                              |
@@ -1960,9 +2036,9 @@ Estas seriam minhas decisões recomendadas para a primeira versão da especifica
 
 O Ultron deve continuar funcional mesmo que Claude Code, Kiro, OpenCode ou um provedor de LLM esteja indisponível.
 
-**2. Nenhum banco vetorial deve ser a única fonte de verdade.**
+**2. Cada dado tem uma única fonte de verdade.**
 
-Chroma é excelente para recuperação semântica, mas não deve controlar o estado transacional das sessões e tarefas.
+O SQLite é a fonte de verdade operacional; o vault é a fonte de verdade do conhecimento. Índices são derivados e reconstruíveis.
 
 **3. A interface não deve controlar diretamente o sistema operacional.**
 
@@ -1984,10 +2060,11 @@ Não considero estas decisões impeditivas para a arquitetura, mas devem virar e
 | ------------ | ----------------------------------------------------------------------------- |
 | Claude Code  | Modalidade oficial de execução e autenticação no aplicativo                   |
 | Kiro         | Integração ACP como aplicação cliente e condições de utilização da assinatura |
-| Chroma       | Empacotamento e gerenciamento do servidor local                               |
+| Vault        | Watcher e indexação incremental em vaults grandes                             |
 | Computer Use | Cobertura real de captura, acessibilidade e input no Windows                  |
+| Voz          | Latência de STT/TTS em PT-BR e interface exposta pelo Voice Studio            |
 | SQLite       | Estratégia de concorrência, migrações e recuperação                           |
-| Obsidian     | Sincronização sem sobrescrever alterações do usuário                          |
+| Obsidian     | Fluxo de Inbox e propriedade por pasta                                        |
 | Tauri        | Gerenciamento de processos e permissões por plataforma                        |
 | MCP          | Controle de acesso e isolamento contextual por projeto                        |
 
@@ -2031,7 +2108,7 @@ Objetivo da primeira entrega
    Ultron solicita ao Claude Code a análise de um projeto.
 5. **Consultar a memória**
 
-   Recupera informações do projeto via SQLite e Chroma.
+   Recupera informações do projeto via SQLite (FTS5) e vault.
 6. **Monitorar o agente**
 
    Apresenta eventos, arquivos acessados e resultados disponíveis.
@@ -2061,8 +2138,9 @@ Estas são as principais referências que devem acompanhar as specs:
 | Kiro Headless      | [Headless Mode](https://kiro.dev/docs/cli/headless/?utm_source=chatgpt.com)                               |
 | Kiro FAQ           | [Frequently Asked Questions](https://kiro.dev/faq/?utm_source=chatgpt.com)                                |
 | MCP                | [Protocol Specification](https://modelcontextprotocol.io/specification/2026-07-28?utm_source=chatgpt.com) |
-| Chroma             | [Documentation](https://docs.trychroma.com/?utm_source=chatgpt.com)                                       |
-| Chroma Constraints | [System Constraints](https://cookbook.chromadb.dev/core/system_constraints/?utm_source=chatgpt.com)       |
+| SQLite FTS5        | [FTS5](https://www.sqlite.org/fts5.html)                                                                  |
+| graphify           | [graphify](https://github.com/safishamsi/graphify)                                                        |
+| whisper.cpp        | [whisper.cpp](https://github.com/ggml-org/whisper.cpp)                                                    |
 | Tauri              | [Tauri v2](https://v2.tauri.app/?utm_source=chatgpt.com)                                                  |
 
 # **24. A direção que eu seguiria**
@@ -2071,7 +2149,7 @@ O Ultron-Requests terá três características que considero essenciais:
 
 **Independência de inteligência:** pode usar um LLM via API, um modelo local ou um runtime de agente como Claude Code e Kiro, sem acoplar seu núcleo a nenhum deles.
 
-**Memória persistente e contextual:** utiliza SQLite para gerenciar seu estado, Chroma para recuperar conhecimento semanticamente e Obsidian para oferecer uma camada humana de edição e organização.
+**Memória persistente e contextual:** utiliza SQLite para gerenciar seu estado e indexar o conhecimento, e um vault Markdown (Obsidian) como camada humana de edição, organização e navegação pelos agentes.
 
 **Capacidade operacional:** consegue observar e operar o computador, acompanhar sessões de agentes e executar suas próprias tarefas sob políticas de segurança.
 
