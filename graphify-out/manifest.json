@@ -1,0 +1,159 @@
+{
+  "Cargo.toml": {
+    "mtime": 1795969262.4631324,
+    "seen": 1795970539.5637176,
+    "ast_hash": "bd2674a6e8a3f74a2787805f1da13707",
+    "semantic_hash": "bd2674a6e8a3f74a2787805f1da13707",
+    "ast_empty": true
+  },
+  "crates/ultron-core/Cargo.toml": {
+    "mtime": 1795969309.146253,
+    "seen": 1795970539.5637176,
+    "ast_hash": "c9b5e846db2d70f29bd23a283e34fa29",
+    "semantic_hash": "c9b5e846db2d70f29bd23a283e34fa29"
+  },
+  "crates/ultron-core/src/core.rs": {
+    "mtime": 1795969496.6528053,
+    "seen": 1795970539.5637176,
+    "ast_hash": "117025ba0ba4219539855f108bb833a8",
+    "semantic_hash": "117025ba0ba4219539855f108bb833a8"
+  },
+  "crates/ultron-core/src/error.rs": {
+    "mtime": 1795969334.786277,
+    "seen": 1795970539.5647185,
+    "ast_hash": "74ccb1869e33d08d948eb281b7fbd5a6",
+    "semantic_hash": "74ccb1869e33d08d948eb281b7fbd5a6"
+  },
+  "crates/ultron-core/src/lib.rs": {
+    "mtime": 1795969311.5374496,
+    "seen": 1795970539.5647185,
+    "ast_hash": "65706175eb1d3f358c318fe0f6b8e646",
+    "semantic_hash": "65706175eb1d3f358c318fe0f6b8e646"
+  },
+  "crates/ultron-core/src/logging.rs": {
+    "mtime": 1795969348.3513894,
+    "seen": 1795970539.5647185,
+    "ast_hash": "93073ce7361657a560b231ed6bfc28ee",
+    "semantic_hash": "93073ce7361657a560b231ed6bfc28ee"
+  },
+  "crates/ultron-core/src/manager.rs": {
+    "mtime": 1795969478.8783813,
+    "seen": 1795970539.565719,
+    "ast_hash": "731a0b6bbdf454a337fadfb1843b8893",
+    "semantic_hash": "731a0b6bbdf454a337fadfb1843b8893"
+  },
+  "crates/ultron-core/src/ports.rs": {
+    "mtime": 1795969315.9679835,
+    "seen": 1795970539.565719,
+    "ast_hash": "b5fe1d2163da8e0e52030a01d840ccf9",
+    "semantic_hash": "b5fe1d2163da8e0e52030a01d840ccf9"
+  },
+  "crates/ultron-core/src/secret.rs": {
+    "mtime": 1795969458.967504,
+    "seen": 1795970539.565719,
+    "ast_hash": "22e87be775b282f86bf5b0bf24c0da35",
+    "semantic_hash": "22e87be775b282f86bf5b0bf24c0da35"
+  },
+  "crates/ultron-core/src/session.rs": {
+    "mtime": 1795969489.8983352,
+    "seen": 1795970539.565719,
+    "ast_hash": "8d62ce7e18833e6535b7868172c0aae8",
+    "semantic_hash": "8d62ce7e18833e6535b7868172c0aae8"
+  },
+  "crates/ultron-core/tests/core.rs": {
+    "mtime": 1795969515.0021832,
+    "seen": 1795970539.566718,
+    "ast_hash": "0d9e035c5c3b0b35d4fbde76e3941db4",
+    "semantic_hash": "0d9e035c5c3b0b35d4fbde76e3941db4"
+  },
+  "crates/ultron-events/Cargo.toml": {
+    "mtime": 1795969033.6045766,
+    "seen": 1795970539.566718,
+    "ast_hash": "edef14782105b22d6e300568a53dfab9",
+    "semantic_hash": "edef14782105b22d6e300568a53dfab9"
+  },
+  "crates/ultron-events/src/bus.rs": {
+    "mtime": 1795969111.9280179,
+    "seen": 1795970539.566718,
+    "ast_hash": "7794387c758d31ab44e089685e518de0",
+    "semantic_hash": "7794387c758d31ab44e089685e518de0"
+  },
+  "crates/ultron-events/src/event.rs": {
+    "mtime": 1795969088.8711877,
+    "seen": 1795970539.5677178,
+    "ast_hash": "6ccf0782aba8391f5f24960e2376bd35",
+    "semantic_hash": "6ccf0782aba8391f5f24960e2376bd35"
+  },
+  "crates/ultron-events/src/lib.rs": {
+    "mtime": 1795969035.1855335,
+    "seen": 1795970539.5677178,
+    "ast_hash": "9d24737e154c8bb6867a0b80a915aa33",
+    "semantic_hash": "9d24737e154c8bb6867a0b80a915aa33"
+  },
+  "crates/ultron-events/src/types.rs": {
+    "mtime": 1795969037.308789,
+    "seen": 1795970539.5677178,
+    "ast_hash": "26d36b1d4aa7007de0a86198c413fca2",
+    "semantic_hash": "26d36b1d4aa7007de0a86198c413fca2"
+  },
+  "crates/ultron-storage/Cargo.toml": {
+    "mtime": 1795969136.2888854,
+    "seen": 1795970539.5677178,
+    "ast_hash": "460c4de65d3ca00d6d6e0ebd2004f821",
+    "semantic_hash": "460c4de65d3ca00d6d6e0ebd2004f821"
+  },
+  "crates/ultron-storage/src/error.rs": {
+    "mtime": 1795969261.6691968,
+    "seen": 1795970539.5677178,
+    "ast_hash": "6fc4a96821c15706c52c480ad657913d",
+    "semantic_hash": "6fc4a96821c15706c52c480ad657913d"
+  },
+  "crates/ultron-storage/src/lib.rs": {
+    "mtime": 1795969138.2709026,
+    "seen": 1795970539.5687177,
+    "ast_hash": "b839540f55ee53666538113744167c01",
+    "semantic_hash": "b839540f55ee53666538113744167c01"
+  },
+  "crates/ultron-storage/src/migrations.rs": {
+    "mtime": 1795969496.6718762,
+    "seen": 1795970539.5687177,
+    "ast_hash": "bea7cb84016b70f884dd0d9c89f95247",
+    "semantic_hash": "bea7cb84016b70f884dd0d9c89f95247"
+  },
+  "crates/ultron-storage/src/records.rs": {
+    "mtime": 1795969143.88668,
+    "seen": 1795970539.5687177,
+    "ast_hash": "8e3ad9e57bbb48cb1cfba1eda10daeca",
+    "semantic_hash": "8e3ad9e57bbb48cb1cfba1eda10daeca"
+  },
+  "crates/ultron-storage/src/store.rs": {
+    "mtime": 1795969496.6738749,
+    "seen": 1795970539.5687177,
+    "ast_hash": "2992a1c2f877d57b1830040125a093a3",
+    "semantic_hash": "2992a1c2f877d57b1830040125a093a3"
+  },
+  "crates/ultron-storage/tests/store.rs": {
+    "mtime": 1795969516.5901413,
+    "seen": 1795970539.5687177,
+    "ast_hash": "18004710d2cb846d4661a361f740acc5",
+    "semantic_hash": "18004710d2cb846d4661a361f740acc5"
+  },
+  "crates/ultron-testkit/Cargo.toml": {
+    "mtime": 1795969299.1146383,
+    "seen": 1795970539.5697184,
+    "ast_hash": "463a14fb152c3df8614f11c8d3d69b5f",
+    "semantic_hash": "463a14fb152c3df8614f11c8d3d69b5f"
+  },
+  "crates/ultron-testkit/src/lib.rs": {
+    "mtime": 1795969449.75707,
+    "seen": 1795970539.5697184,
+    "ast_hash": "84cec4cd4ff7d12cb137a9f2187a3565",
+    "semantic_hash": "84cec4cd4ff7d12cb137a9f2187a3565"
+  },
+  "resources/migrations/0001_init.sql": {
+    "mtime": 1795969134.301944,
+    "seen": 1795970539.5697184,
+    "ast_hash": "0e2b76f439b94ec987a9385c605f0cab",
+    "semantic_hash": "0e2b76f439b94ec987a9385c605f0cab"
+  }
+}

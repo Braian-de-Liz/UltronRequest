@@ -1,0 +1,176 @@
+---
+source: crates/ultron-mcp/tests/server.rs
+expression: schemas
+---
+[
+  {
+    "description": "Mostra o estado de uma sessão, suas mensagens e as sessões de agentes vinculadas.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "description": "Sessão do Ultron a consultar.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "AgentSessionStatusArgs",
+      "type": "object"
+    },
+    "name": "agent_session_status",
+    "outputSchema": {
+      "$defs": {
+        "AgentSummary": {
+          "properties": {
+            "provider_id": {
+              "type": "string"
+            },
+            "provider_session_id": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "provider_id",
+            "provider_session_id",
+            "updated_at"
+          ],
+          "type": "object"
+        },
+        "SessionSummary": {
+          "properties": {
+            "created_at": {
+              "type": "string"
+            },
+            "id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "state",
+            "created_at",
+            "updated_at"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/AgentSummary"
+          },
+          "type": "array"
+        },
+        "message_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionSummary"
+        }
+      },
+      "required": [
+        "session",
+        "message_count",
+        "agents"
+      ],
+      "title": "AgentSessionStatusOutput",
+      "type": "object"
+    }
+  },
+  {
+    "description": "Lista as sessões do Ultron, da mais recente para a mais antiga.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 10,
+          "description": "Quantidade máxima de sessões recentes (1 a 50).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "title": "ProjectContextArgs",
+      "type": "object"
+    },
+    "name": "project_context",
+    "outputSchema": {
+      "$defs": {
+        "SessionSummary": {
+          "properties": {
+            "created_at": {
+              "type": "string"
+            },
+            "id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "state",
+            "created_at",
+            "updated_at"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "session_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "project",
+        "session_count",
+        "sessions"
+      ],
+      "title": "ProjectContextOutput",
+      "type": "object"
+    }
+  }
+]

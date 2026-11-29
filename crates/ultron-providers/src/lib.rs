@@ -1,0 +1,13 @@
+//! Contratos de provedores (Plano Diretor, seção 4).
+//!
+//! O contrato de agente é independente do protocolo (CLI, ACP, SDK). Os
+//! eventos chegam por um canal assíncrono, não como retorno de texto.
+
+mod agent;
+mod claude_code;
+
+pub use agent::{
+    AgentCapabilities, AgentEvent, AgentEventSender, AgentEventStream, AgentMessage, AgentProvider,
+    AgentSession, ProviderError, ProviderMode, ProviderResult, SessionConfig, event_channel,
+};
+pub use claude_code::{CLAUDE_CODE_ID, ClaudeCodeConfig, ClaudeCodeProvider};
