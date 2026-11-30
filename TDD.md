@@ -30,7 +30,7 @@ Referências cruzadas: seções 8.5 e 19 (testes), 10 (segurança), 14 (SPECs), 
 | Segurança       | Policy, caminhos, injeção, credenciais          | Médio      | menos de 1 s    | `proptest`, `cargo-fuzz`, `cargo-mutants` |
 | Recuperação     | Crash, kill, reinício                           | Poucos     | menos de 5 s    | Harness próprio que mata e reinicia o Core |
 | E2E             | App completo, UI real                           | Poucos     | menos de 60 s   | `tauri-driver` (WebDriver) |
-| Frontend        | Componentes, stores, rotas                      | Médio      | menos de 100 ms | Vitest, Testing Library, MSW |
+| Frontend        | Componentes, stores, rotas                      | Médio      | menos de 100 ms | `bun:test`, Testing Library, MSW |
 | Live (opt-in)   | `claude` real, APIs reais, Voice Studio real    | Poucos     | variável        | Feature `live`, `#[ignore]` |
 | Desempenho      | Orçamentos de CPU, RAM e latência               | Poucos     | variável        | `criterion` ou `divan`, medição por processo |
 
@@ -288,7 +288,7 @@ Critério de saída: os 10 critérios mínimos de aceitação do MVP (seção 15
 Uma tarefa só é concluída quando:
 
 1. O teste que a motivou existe, falhou antes e passa agora.
-2. A suíte padrão passa (`cargo nextest run` e Vitest), sem testes ignorados novos sem justificativa.
+2. A suíte padrão passa (`cargo nextest run` e `bun test`), sem testes ignorados novos sem justificativa.
 3. `clippy`, `rustfmt` e `cargo-deny` passam.
 4. Se tocou segurança: invariantes, mutação e corpus de injeção passam.
 5. Se alterou formato de evento, tabela ou contrato: snapshot atualizado e revisado, migração com teste e SPEC atualizada.
@@ -301,7 +301,7 @@ Uma tarefa só é concluída quando:
 
 | Estágio | Conteúdo | Quando | Falha bloqueia |
 | ------- | -------- | ------ | -------------- |
-| 1. Rápido | `rustfmt`, `clippy`, testes unitários e de componente, Vitest | A cada push | Sim |
+| 1. Rápido | `rustfmt`, `clippy`, testes unitários e de componente, `bun test` | A cada push | Sim |
 | 2. Contrato e integração | Contratos com fixtures e `fake-claude`, SQLite, vault, MCP | A cada push | Sim |
 | 3. Segurança | Invariantes, propriedades, corpus de injeção | A cada push | Sim |
 | 4. E2E | `tauri-driver` em Windows | A cada PR | Sim |

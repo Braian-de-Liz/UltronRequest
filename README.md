@@ -8,7 +8,7 @@ Camada pessoal de IA para desktop (Rust + Tauri v2). O planejamento está em
 Todas as **10 fases de engenharia** do backend (Fases 1 a 10) foram concluídas
 com TDD determinístico e offline, e a **interface desktop futurista 3D** em
 React + TypeScript + Three.js (`apps/desktop`) está implementada e testada com
-Vitest.
+`bun:test`.
 
 | Crate / App | Conteúdo |
 | ----------- | -------- |
@@ -52,7 +52,8 @@ navegador pela ponte de desenvolvimento. Sem nenhum dos dois, ela entra em
 **modo demonstração** e diz isso na tela.
 
 O frontend usa o [Bun](https://bun.sh) como gerenciador de pacotes
-(`bun.lock`); o Vite e o Vitest continuam os mesmos.
+(`bun.lock`) e para os testes (`bun:test`, com jsdom); o Vite continua
+servindo e empacotando a interface.
 
 ```bash
 bun --cwd apps/desktop install                     # dependências da interface (uma vez)
@@ -151,7 +152,7 @@ cargo test --workspace              # suíte padrão Rust: determinística e off
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 
-bun --cwd apps/desktop run test    # suíte Vitest da interface 3D
+bun --cwd apps/desktop run test    # suíte da interface 3D (bun:test + jsdom)
 bun --cwd apps/desktop run build   # build de produção (tsc + Vite)
 bun --cwd apps/desktop run dev     # iniciar a interface futurista em http://localhost:1420
 ```

@@ -1,0 +1,4 @@
+[test]
+# DOM (jsdom), matchers do jest-dom e limpeza do Testing Library.
+preload = ["./src/test/dom.ts", "./src/test/setup.ts"]
+root = "./src"

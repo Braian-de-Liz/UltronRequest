@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'bun:test';
 import { disintegrate, sampleParticles } from './disintegrate';
 
 function image(width: number, height: number, opaque: (x: number, y: number) => boolean) {
