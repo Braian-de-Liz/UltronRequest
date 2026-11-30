@@ -17,6 +17,8 @@ const STATE_PALETTE: Record<
     accent: number;
     speed: number;
     turbulence: number;
+    /** Partículas que as fitas soltam por segundo ao se desintegrar. */
+    shed: number;
     heading: string;
   }
 > = {
@@ -26,6 +28,7 @@ const STATE_PALETTE: Record<
     accent: 0xff8a8a,
     speed: 0.6,
     turbulence: 0.2,
+    shed: 320,
     heading: 'Online',
   },
   thinking: {
@@ -34,6 +37,7 @@ const STATE_PALETTE: Record<
     accent: 0xffb3b3,
     speed: 1.5,
     turbulence: 0.36,
+    shed: 800,
     heading: 'Pensando',
   },
   recording: {
@@ -42,6 +46,7 @@ const STATE_PALETTE: Record<
     accent: 0xffd1d1,
     speed: 1.9,
     turbulence: 0.46,
+    shed: 950,
     heading: 'Ouvindo',
   },
   tool_executing: {
@@ -50,6 +55,7 @@ const STATE_PALETTE: Record<
     accent: 0xffc59a,
     speed: 1.35,
     turbulence: 0.32,
+    shed: 700,
     heading: 'Executando',
   },
   approval_required: {
@@ -58,6 +64,7 @@ const STATE_PALETTE: Record<
     accent: 0xffffff,
     speed: 2.0,
     turbulence: 0.44,
+    shed: 1100,
     heading: 'Aprovação',
   },
 };
@@ -71,6 +78,40 @@ function canCreateWebGL(): boolean {
     return false;
   }
 }
+
+const EMBER_POOL = 4000;
+
+const EMBER_VERTEX = /* glsl */ `
+  attribute float aLife;
+  attribute float aSize;
+  uniform float uScale;
+  varying float vLife;
+  void main() {
+    vLife = aLife;
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float size = aLife >= 1.0 ? 0.0 : aSize * (1.0 - aLife * 0.55);
+    gl_PointSize = size * uScale / max(0.001, -mv.z);
+  }
+`;
+
+const EMBER_FRAGMENT = /* glsl */ `
+  uniform vec3 uHot;
+  uniform vec3 uMid;
+  uniform vec3 uCold;
+  varying float vLife;
+  void main() {
+    if (vLife >= 1.0) discard;
+    float d = length(gl_PointCoord - 0.5);
+    if (d > 0.5) discard;
+    float core = smoothstep(0.5, 0.18, d);
+    vec3 color = vLife < 0.22
+      ? mix(uHot, uMid, vLife / 0.22)
+      : mix(uMid, uCold, (vLife - 0.22) / 0.78);
+    float fade = (1.0 - vLife) * (1.0 - vLife) * smoothstep(0.0, 0.05, vLife);
+    gl_FragColor = vec4(color, core * fade);
+  }
+`;
 
 interface RibbonSpec {
   line: THREE.Line;
@@ -225,6 +266,115 @@ export function NeuralCoreScene({
     vortexGroup.add(particles);
     disposables.push(particleGeo, particleMat);
 
+    // 5. Desintegração: as fitas soltam brasas que se afastam com turbulência,
+    //    esfriam do branco ao vermelho escuro e apagam.
+    const emberPos = new Float32Array(EMBER_POOL * 3);
+    const emberVel = new Float32Array(EMBER_POOL * 3);
+    const emberLife = new Float32Array(EMBER_POOL).fill(1);
+    const emberSpan = new Float32Array(EMBER_POOL);
+    const emberSize = new Float32Array(EMBER_POOL);
+    const emberSeed = new Float32Array(EMBER_POOL);
+    const emberGeo = new THREE.BufferGeometry();
+    const emberPosAttr = new THREE.BufferAttribute(emberPos, 3).setUsage(THREE.DynamicDrawUsage);
+    const emberLifeAttr = new THREE.BufferAttribute(emberLife, 1).setUsage(THREE.DynamicDrawUsage);
+    emberGeo.setAttribute('position', emberPosAttr);
+    emberGeo.setAttribute('aLife', emberLifeAttr);
+    const emberSizeAttr = new THREE.BufferAttribute(emberSize, 1).setUsage(THREE.DynamicDrawUsage);
+    emberGeo.setAttribute('aSize', emberSizeAttr);
+    const initialPalette = STATE_PALETTE[stateRef.current];
+    const emberMat = new THREE.ShaderMaterial({
+      vertexShader: EMBER_VERTEX,
+      fragmentShader: EMBER_FRAGMENT,
+      uniforms: {
+        uScale: { value: 1 },
+        uHot: { value: new THREE.Color(initialPalette.accent) },
+        uMid: { value: new THREE.Color(initialPalette.primary) },
+        uCold: { value: new THREE.Color(initialPalette.secondary) },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const embers = new THREE.Points(emberGeo, emberMat);
+    embers.frustumCulled = false;
+    vortexGroup.add(embers);
+    disposables.push(emberGeo, emberMat);
+
+    const reducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const spawnPoint = new THREE.Vector3();
+    let nextEmber = 0;
+    let spawnDebt = 0;
+
+    const spawnEmber = () => {
+      const ribbon = ribbons[(Math.random() * ribbons.length) | 0];
+      const arr = (ribbon.geometry.getAttribute('position') as THREE.BufferAttribute)
+        .array as Float32Array;
+      const seg = ((Math.random() * segments) | 0) * 3;
+      spawnPoint.set(arr[seg], arr[seg + 1], arr[seg + 2]).applyMatrix4(ribbon.line.matrix);
+
+      // Procura uma vaga livre a partir da última usada.
+      let i = nextEmber;
+      for (let n = 0; n < EMBER_POOL && emberLife[i] < 1; n++) i = (i + 1) % EMBER_POOL;
+      if (emberLife[i] < 1) return;
+      nextEmber = (i + 1) % EMBER_POOL;
+
+      const k = i * 3;
+      emberPos[k] = spawnPoint.x;
+      emberPos[k + 1] = spawnPoint.y;
+      emberPos[k + 2] = spawnPoint.z;
+      // Para fora do núcleo, com um giro tangencial.
+      const len = Math.hypot(spawnPoint.x, spawnPoint.y) || 1;
+      const out = 0.12 + Math.random() * 0.35;
+      const swirl = (Math.random() - 0.3) * 0.25;
+      emberVel[k] = (spawnPoint.x / len) * out - (spawnPoint.y / len) * swirl;
+      emberVel[k + 1] = (spawnPoint.y / len) * out + (spawnPoint.x / len) * swirl + 0.05;
+      emberVel[k + 2] = (Math.random() - 0.5) * 0.3;
+      emberLife[i] = 0;
+      emberSpan[i] = 1.1 + Math.random() * 1.6;
+      emberSize[i] = 0.016 + Math.random() * 0.032;
+      emberSeed[i] = Math.random() * 100;
+    };
+
+    const updateEmbers = (dt: number, t: number, shed: number) => {
+      spawnDebt += dt * shed * (reducedMotion ? 0.2 : 1);
+      while (spawnDebt >= 1) {
+        spawnEmber();
+        spawnDebt -= 1;
+      }
+      const drag = Math.exp(-dt * 0.6);
+      for (let i = 0; i < EMBER_POOL; i++) {
+        if (emberLife[i] >= 1) continue;
+        const life = emberLife[i] + dt / emberSpan[i];
+        emberLife[i] = life >= 1 ? 1 : life;
+        const k = i * 3;
+        const x = emberPos[k];
+        const y = emberPos[k + 1];
+        const z = emberPos[k + 2];
+        const seed = emberSeed[i];
+        // Turbulência barata: campos senoidais cruzados.
+        const ax = Math.sin(y * 2.3 + t * 1.6 + seed) * 0.5;
+        const ay = Math.cos(x * 2.1 - t * 1.3 + seed) * 0.5 + 0.12;
+        const az = Math.sin((x + y) * 1.7 + t + seed) * 0.35;
+        emberVel[k] = (emberVel[k] + ax * dt) * drag;
+        emberVel[k + 1] = (emberVel[k + 1] + ay * dt) * drag;
+        emberVel[k + 2] = (emberVel[k + 2] + az * dt) * drag;
+        emberPos[k] = x + emberVel[k] * dt;
+        emberPos[k + 1] = y + emberVel[k + 1] * dt;
+        emberPos[k + 2] = z + emberVel[k + 2] * dt;
+      }
+      emberPosAttr.needsUpdate = true;
+      emberLifeAttr.needsUpdate = true;
+      emberSizeAttr.needsUpdate = true;
+    };
+
+    const updateEmberScale = (height: number) => {
+      const fov = THREE.MathUtils.degToRad(camera.fov);
+      emberMat.uniforms.uScale.value = (height / (2 * Math.tan(fov / 2))) * renderer.getPixelRatio();
+    };
+    updateEmberScale(initial.height);
+
     // Smooth mouse parallax
     const pointer = { x: 0, y: 0 };
     const handlePointerMove = (e: MouseEvent) => {
@@ -240,6 +390,7 @@ export function NeuralCoreScene({
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
+      updateEmberScale(height);
     };
     window.addEventListener('resize', handleResize);
 
@@ -252,10 +403,13 @@ export function NeuralCoreScene({
     const targetAccent = new THREE.Color();
     const clock = new THREE.Clock();
     let rafId = 0;
+    let lastT = 0;
 
     const animate = () => {
       rafId = window.requestAnimationFrame(animate);
       const t = clock.getElapsedTime();
+      const dt = Math.min(0.05, t - lastT);
+      lastT = t;
       const palette = STATE_PALETTE[stateRef.current];
 
       targetPrimary.setHex(palette.primary);
@@ -264,6 +418,9 @@ export function NeuralCoreScene({
 
       coreMat.color.lerp(targetSecondary, 0.06);
       particleMat.color.lerp(targetPrimary, 0.06);
+      (emberMat.uniforms.uHot.value as THREE.Color).lerp(targetAccent, 0.06);
+      (emberMat.uniforms.uMid.value as THREE.Color).lerp(targetPrimary, 0.06);
+      (emberMat.uniforms.uCold.value as THREE.Color).lerp(targetSecondary, 0.06);
       for (const rm of ringMaterials) {
         rm.color.lerp(targetAccent, 0.06);
       }
@@ -297,7 +454,10 @@ export function NeuralCoreScene({
         ribbon.line.rotation.z = t * 0.14 * palette.speed * ribbon.speedMult;
         ribbon.line.rotation.x =
           ribbon.tiltX + Math.sin(t * 0.4 + ribbon.phase) * 0.18;
+        ribbon.line.updateMatrix();
       }
+
+      updateEmbers(dt, t, palette.shed);
 
       const breath = 1 + Math.sin(t * (2.2 + palette.speed)) * 0.055;
       coreDisc.scale.setScalar(breath);
