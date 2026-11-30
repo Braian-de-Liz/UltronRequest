@@ -8,6 +8,8 @@ pub enum DesktopError {
     InvalidParams { tool: String, reason: String },
     #[error("não suportado neste sistema: {0}")]
     Unsupported(String),
+    #[error("{0}")]
+    Failed(String),
     #[error("ação bloqueada pela política: {0}")]
     PolicyBlocked(String),
     #[error(

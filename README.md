@@ -79,7 +79,7 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 | Motor Nativo | `ANTHROPIC_API_KEY`, ou `ULTRON_NATIVE_API=ollama` + `ULTRON_NATIVE_MODEL` (+ `ULTRON_NATIVE_BASE_URL`) |
 | Memória | `ULTRON_VAULT` apontando para um vault Markdown/Obsidian |
 | Voz | `whisper-cli` + `ULTRON_WHISPER_MODEL` para ouvir; `espeak-ng`/`say`/SAPI para falar |
-| Operar janelas | Linux/X11: `wmctrl`, `xdotool` e acessibilidade (`python3-pyatspi`; `ULTRON_ATSPI_PYTHON` se o Python padrão não tiver); Windows: UI Automation; macOS: System Events. Digitar e clicar sempre pedem aprovação |
+| Operar janelas | Linux/X11: `wmctrl`, `xdotool` e acessibilidade (`python3-pyatspi`; `ULTRON_ATSPI_PYTHON` se o Python padrão não tiver); Windows: helper PowerShell + user32 embutido (todas as janelas, inclusive diálogos; foco; clique por nome via UI Automation ou por `x,y`; digitação Unicode; abre executáveis, programas registrados, atalhos e apps do menu Iniciar/Store; avisa quando a janela é de um programa como administrador, que o Windows não deixa controlar); macOS: System Events. Digitar e clicar sempre pedem aprovação |
 | Programas sem integração | CLIs do [CLI-Anything](https://github.com/HKUDS/CLI-Anything) (`cli-anything-<programa>`) no PATH viram ferramentas do motor Nativo; `ULTRON_CLI_ANYTHING=off` desliga. Rodar comando sempre pede aprovação |
 
 Para conferir com um modelo de verdade (fora da suíte normal):

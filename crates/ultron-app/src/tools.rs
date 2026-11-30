@@ -428,7 +428,13 @@ impl AppTools {
                     })
                     .unwrap_or_default();
                 let pid = os.launch_app(app, &args).map_err(|e| e.to_string())?;
-                Ok(format!("{app} iniciado (pid {pid})"))
+                // pid 0: aberto pelo Windows (app da Store, atalho...), sem
+                // um processo próprio conhecido.
+                Ok(if pid == 0 {
+                    format!("{app} aberto")
+                } else {
+                    format!("{app} iniciado (pid {pid})")
+                })
             }
             TYPE_TEXT => {
                 let window = str_field(input, "window")?;
@@ -582,15 +588,19 @@ impl ToolRuntime for AppTools {
                 "Lista os processos em execução.",
                 empty.clone(),
             ));
-            defs.push(def(LIST_WINDOWS, "Lista as janelas abertas.", empty));
+            defs.push(def(
+                LIST_WINDOWS,
+                "Lista as janelas abertas: id e título (no Windows, com o programa entre colchetes).",
+                empty,
+            ));
             defs.push(def(
                 FOCUS_WINDOW,
-                "Traz para a frente a janela cujo título contém o texto.",
+                "Traz para a frente a janela pelo id ou por parte do título.",
                 json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }),
             ));
             defs.push(def(
                 LAUNCH_APP,
-                "Abre um programa (sem shell). Pede aprovação do usuário.",
+                "Abre um programa (sem shell): executável ou caminho; no Windows também o nome no menu Iniciar (apps da Store) ou um atalho. Pede aprovação do usuário.",
                 json!({
                     "type": "object",
                     "properties": {

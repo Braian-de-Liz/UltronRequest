@@ -43,10 +43,9 @@ fn main() {
             }
             // Em desenvolvimento o `ultron-hook` fica no target do workspace.
             if cfg!(debug_assertions) && config.claude.hook_executable.is_none() {
-                let dev_hook = PathBuf::from(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../../target/debug/ultron-hook"
-                ));
+                let dev_hook = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../target/debug")
+                    .join(format!("ultron-hook{}", std::env::consts::EXE_SUFFIX));
                 if dev_hook.is_file() {
                     config.claude.hook_executable = Some(dev_hook);
                 }

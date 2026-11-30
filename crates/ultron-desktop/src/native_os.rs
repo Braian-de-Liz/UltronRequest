@@ -2,21 +2,34 @@
 //!
 //! - Processos: `ps` (Unix) ou `tasklist` (Windows).
 //! - Abrir programa: `std::process::Command`, sem shell e sem esperar o fim.
-//! - Janelas: `wmctrl` no Linux; PowerShell no Windows (só listar).
-//! - Digitar: `xdotool` (Linux/X11), `SendKeys` (Windows), System Events (macOS).
+//!   No Windows, se o executável não está no PATH, tenta programas
+//!   registrados, atalhos e os apps do menu Iniciar (inclusive da Store).
+//! - Janelas: `wmctrl` no Linux; no Windows, um helper PowerShell + C#
+//!   (`helpers/win_operator.*`) sobre a user32: lista todas as janelas
+//!   (diálogos inclusive), foca, digita em Unicode e clica.
+//! - Digitar: `xdotool` (Linux/X11), `SendInput` (Windows), System Events (macOS).
 //! - Clicar num elemento pelo nome: árvore de acessibilidade — AT-SPI no
 //!   Linux (helper em Python com `pyatspi`), UI Automation no Windows e
-//!   System Events no macOS. `"x,y"` clica na coordenada dentro da janela.
+//!   System Events no macOS. `"x,y"` clica na coordenada dentro da janela
+//!   (Linux e Windows).
 //!
 //! Texto e nomes nunca passam por um shell: vão como argumento ou variável
 //! de ambiente, então não há injeção de comandos.
 
+use std::io::Read;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::error::DesktopError;
 use crate::os::{OsOperator, ProcessInfo, WindowInfo};
 
 const ATSPI_CLICK: &str = include_str!("helpers/atspi_click.py");
+const WIN_SCRIPT: &str = include_str!("helpers/win_operator.ps1");
+const WIN_TYPE: &str = include_str!("helpers/win_operator.cs");
+
+/// Tempo máximo de um comando auxiliar (PowerShell, xdotool...). Um
+/// programa travado não pode prender o agente para sempre.
+const HELPER_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub struct NativeOsOperator {
@@ -56,10 +69,8 @@ impl NativeOsOperator {
     }
 
     fn window(&self, window_id: &str) -> Result<WindowInfo, DesktopError> {
-        self.list_windows()?
-            .into_iter()
-            .find(|w| w.id == window_id || w.title.contains(window_id))
-            .ok_or_else(|| DesktopError::TargetNotFound(window_id.to_owned()))
+        find_window(self.list_windows()?, window_id)
+            .ok_or_else(|| DesktopError::TargetNotFound(format!("janela {window_id}")))
     }
 
     /// O sistema tem como listar janelas?
@@ -89,20 +100,228 @@ fn run(program: &str, args: &[&str]) -> Result<String, DesktopError> {
 
 fn run_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String, DesktopError> {
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null());
+    command.args(args);
     for (k, v) in env {
         command.env(k, v);
     }
-    let output = command
-        .output()
+    let (code, stdout, stderr) = run_with_timeout(command, HELPER_TIMEOUT)
         .map_err(|e| DesktopError::Unsupported(format!("{program} indisponível: {e}")))?;
-    if !output.status.success() {
-        return Err(DesktopError::Unsupported(format!(
+    match code {
+        Some(0) => Ok(stdout),
+        None => Err(DesktopError::Failed(format!(
+            "{program} não respondeu em {}s e foi encerrado",
+            HELPER_TIMEOUT.as_secs()
+        ))),
+        Some(_) => Err(DesktopError::Unsupported(format!(
             "{program} falhou: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+            stderr.trim()
+        ))),
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Roda o comando sem entrada, lê as saídas e mata o processo se passar do
+/// prazo. Devolve (código de saída — `None` se estourou o prazo —, stdout, stderr).
+fn run_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+) -> std::io::Result<(Option<i32>, String, String)> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        // Sem piscar uma janela de console a cada chamada.
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn()?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+    };
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = Instant::now() + timeout;
+    let code = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status.code().unwrap_or(-1));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    Ok((code, stdout, stderr))
+}
+
+/// Roda uma operação do helper do Windows (`helpers/win_operator.ps1`).
+/// Script e parâmetros vão por `-EncodedCommand` e variáveis de ambiente:
+/// nada é interpretado como linha de comando.
+fn windows_op(op: &str, env: &[(&str, &str)]) -> Result<String, DesktopError> {
+    let encoded = powershell_encoded(WIN_SCRIPT);
+    let mut command = Command::new("powershell");
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .env("ULTRON_OP", op)
+        .env("ULTRON_CS", WIN_TYPE);
+    for (k, v) in env {
+        command.env(k, v);
+    }
+    let (code, stdout, stderr) = run_with_timeout(command, HELPER_TIMEOUT)
+        .map_err(|e| DesktopError::Unsupported(format!("PowerShell indisponível: {e}")))?;
+    let message = || {
+        let text = stderr.trim();
+        if text.is_empty() {
+            format!("operação '{op}' falhou")
+        } else {
+            text.to_owned()
+        }
+    };
+    match code {
+        Some(0) => Ok(stdout),
+        Some(3) => Err(DesktopError::TargetNotFound(message())),
+        Some(_) => Err(DesktopError::Failed(message())),
+        None => Err(DesktopError::Failed(format!(
+            "a operação '{op}' não terminou em {}s (o programa travou?)",
+            HELPER_TIMEOUT.as_secs()
+        ))),
+    }
+}
+
+/// `-EncodedCommand`: base64 do script em UTF-16LE.
+pub fn powershell_encoded(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64(&bytes)
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for (i, shift) in [18u32, 12, 6, 0].into_iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[((n >> shift) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Junta argumentos numa linha de comando do Windows, com as aspas e barras
+/// das regras do `CommandLineToArgvW` (cada item chega inteiro ao programa).
+pub fn windows_command_line(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '"']) {
+                return arg.clone();
+            }
+            let mut quoted = String::from('"');
+            let mut backslashes = 0usize;
+            for c in arg.chars() {
+                match c {
+                    '\\' => backslashes += 1,
+                    '"' => {
+                        quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
+                        quoted.push('"');
+                        backslashes = 0;
+                    }
+                    _ => {
+                        quoted.push_str(&"\\".repeat(backslashes));
+                        quoted.push(c);
+                        backslashes = 0;
+                    }
+                }
+            }
+            quoted.push_str(&"\\".repeat(backslashes * 2));
+            quoted.push('"');
+            quoted
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Escolhe a janela: id exato, depois título igual, depois título que
+/// contém o texto (sem diferenciar maiúsculas).
+pub fn find_window(windows: Vec<WindowInfo>, query: &str) -> Option<WindowInfo> {
+    let query = query.trim();
+    let lower = query.to_lowercase();
+    let mut by_title = None;
+    let mut partial = None;
+    for w in windows {
+        if w.id.eq_ignore_ascii_case(query) {
+            return Some(w);
+        }
+        let title = w.title.to_lowercase();
+        if by_title.is_none() && title == lower {
+            by_title = Some(w);
+        } else if partial.is_none() && !lower.is_empty() && title.contains(&lower) {
+            partial = Some(w);
+        }
+    }
+    by_title.or(partial)
+}
+
+/// Saída do helper do Windows (`0xHWND\tpid\tprocesso\ttítulo`) → janelas.
+/// O nome do processo entra no título (`Sem título - Bloco de Notas
+/// [notepad]`), então dá para achar a janela também pelo programa.
+pub fn parse_windows_list(output: &str) -> Vec<WindowInfo> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(4, '\t');
+            let id = parts.next()?.trim();
+            let _pid = parts.next()?;
+            let process = parts.next()?.trim();
+            let title = parts.next()?.trim();
+            if !id.starts_with("0x") || title.is_empty() {
+                return None;
+            }
+            Some(WindowInfo {
+                id: id.to_owned(),
+                title: if process.is_empty() {
+                    title.to_owned()
+                } else {
+                    format!("{title} [{process}]")
+                },
+                elements: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 /// `ps -eo pid=,comm=` → (pid, nome).
@@ -158,25 +377,7 @@ pub fn parse_wmctrl(output: &str) -> Vec<WindowInfo> {
 impl OsOperator for NativeOsOperator {
     fn list_windows(&self) -> Result<Vec<WindowInfo>, DesktopError> {
         if cfg!(target_os = "windows") {
-            let out = run(
-                "powershell",
-                &[
-                    "-NoProfile",
-                    "-Command",
-                    "Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { \"$($_.Id)`t$($_.MainWindowTitle)\" }",
-                ],
-            )?;
-            return Ok(out
-                .lines()
-                .filter_map(|l| {
-                    let (id, title) = l.split_once('\t')?;
-                    Some(WindowInfo {
-                        id: id.trim().to_owned(),
-                        title: title.trim().to_owned(),
-                        elements: Vec::new(),
-                    })
-                })
-                .collect());
+            return Ok(parse_windows_list(&windows_op("list", &[])?));
         }
         if cfg!(target_os = "linux") {
             return Ok(parse_wmctrl(&run("wmctrl", &["-l"])?));
@@ -187,11 +388,11 @@ impl OsOperator for NativeOsOperator {
     }
 
     fn focus_window(&self, title_or_id: &str) -> Result<WindowInfo, DesktopError> {
-        let target = self
-            .list_windows()?
-            .into_iter()
-            .find(|w| w.id == title_or_id || w.title.contains(title_or_id))
-            .ok_or_else(|| DesktopError::TargetNotFound(title_or_id.to_owned()))?;
+        let target = self.window(title_or_id)?;
+        if cfg!(target_os = "windows") {
+            windows_op("focus", &[("ULTRON_HWND", &target.id)])?;
+            return Ok(target);
+        }
         if cfg!(target_os = "linux") {
             run("wmctrl", &["-i", "-a", &target.id])?;
             return Ok(target);
@@ -211,11 +412,22 @@ impl OsOperator for NativeOsOperator {
         }
         let window = self.window(window_id)?;
         if cfg!(target_os = "windows") {
-            run_env(
-                "powershell",
-                &["-NoProfile", "-Command", WINDOWS_CLICK],
-                &[("ULTRON_PID", &window.id), ("ULTRON_ELEMENT", element)],
-            )?;
+            if let Some((x, y)) = parse_point(element) {
+                let (x, y) = (x.to_string(), y.to_string());
+                windows_op(
+                    "click_point",
+                    &[
+                        ("ULTRON_HWND", &window.id),
+                        ("ULTRON_X", &x),
+                        ("ULTRON_Y", &y),
+                    ],
+                )?;
+            } else {
+                windows_op(
+                    "click_element",
+                    &[("ULTRON_HWND", &window.id), ("ULTRON_ELEMENT", element)],
+                )?;
+            }
             return Ok(());
         }
         if cfg!(target_os = "macos") {
@@ -259,10 +471,9 @@ impl OsOperator for NativeOsOperator {
     fn type_text(&self, window_id: &str, text: &str) -> Result<(), DesktopError> {
         let window = self.window(window_id)?;
         if cfg!(target_os = "windows") {
-            run_env(
-                "powershell",
-                &["-NoProfile", "-Command", WINDOWS_TYPE],
-                &[("ULTRON_PID", &window.id), ("ULTRON_TEXT", text)],
+            windows_op(
+                "type",
+                &[("ULTRON_HWND", &window.id), ("ULTRON_TEXT", text)],
             )?;
             return Ok(());
         }
@@ -306,14 +517,23 @@ impl OsOperator for NativeOsOperator {
             });
         }
         // Sem shell: argumentos vão direto ao programa, sem interpretação.
-        let child = Command::new(app)
+        let spawned = Command::new(app)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| DesktopError::TargetNotFound(format!("{app}: {e}")))?;
-        Ok(child.id())
+            .spawn();
+        match spawned {
+            Ok(child) => Ok(child.id()),
+            // No Windows muita coisa não é um .exe no PATH: programas
+            // registrados (App Paths), atalhos .lnk e apps da Store.
+            Err(_) if cfg!(target_os = "windows") => {
+                let line = windows_command_line(args);
+                let pid = windows_op("launch", &[("ULTRON_APP", app), ("ULTRON_ARGS", &line)])?;
+                Ok(pid.trim().parse().unwrap_or(0))
+            }
+            Err(e) => Err(DesktopError::TargetNotFound(format!("{app}: {e}"))),
+        }
     }
 }
 
@@ -322,34 +542,6 @@ pub fn parse_point(text: &str) -> Option<(u32, u32)> {
     let (x, y) = text.split_once(',')?;
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
-
-/// UI Automation: acha o elemento pelo nome dentro da janela do processo e
-/// aciona (Invoke, Toggle ou SelectionItem).
-const WINDOWS_CLICK: &str = r#"
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$pid_ = [int]$env:ULTRON_PID
-$cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $pid_)
-$win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $cond)
-if (-not $win) { Write-Error 'janela não encontrada'; exit 3 }
-$byName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $env:ULTRON_ELEMENT)
-$el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byName)
-if (-not $el) { Write-Error 'elemento não encontrado'; exit 3 }
-$p = $null
-if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); exit 0 }
-if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); exit 0 }
-if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); exit 0 }
-Write-Error 'elemento não clicável'; exit 3
-"#;
-
-/// Foca a janela do processo e digita com SendKeys (caracteres especiais escapados).
-const WINDOWS_TYPE: &str = r#"
-$shell = New-Object -ComObject WScript.Shell
-if (-not $shell.AppActivate([int]$env:ULTRON_PID)) { Write-Error 'não foi possível focar a janela'; exit 3 }
-Start-Sleep -Milliseconds 150
-$t = $env:ULTRON_TEXT -replace '([+^%~(){}\[\]])', '{$1}'
-$shell.SendKeys($t)
-"#;
 
 const MAC_CLICK: &str = r#"
 set procName to system attribute "ULTRON_PROCESS"
@@ -395,6 +587,117 @@ mod tests {
         if cfg!(unix) {
             assert!(procs.iter().any(|p| p.pid == std::process::id()));
         }
+    }
+
+    #[test]
+    fn base64_and_encoded_command_match_powershell() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        // [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('dir'))
+        assert_eq!(powershell_encoded("dir"), "ZABpAHIA");
+    }
+
+    #[test]
+    fn windows_script_fits_the_command_line() {
+        // Limite do Windows: 32767 caracteres na linha de comando inteira.
+        assert!(powershell_encoded(WIN_SCRIPT).len() < 24_000);
+        // Cada variável de ambiente também tem limite de 32767.
+        assert!(WIN_TYPE.encode_utf16().count() < 32_000);
+        for op in [
+            "list",
+            "focus",
+            "click_point",
+            "click_element",
+            "type",
+            "launch",
+        ] {
+            assert!(WIN_SCRIPT.contains(&format!("'{op}'")), "{op}");
+        }
+    }
+
+    #[test]
+    fn windows_arguments_survive_quoting() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(windows_command_line(&args(&["a", "b"])), "a b");
+        assert_eq!(
+            windows_command_line(&args(&["C:\\Meus Docs\\x.txt"])),
+            "\"C:\\Meus Docs\\x.txt\""
+        );
+        assert_eq!(windows_command_line(&args(&[""])), "\"\"");
+        assert_eq!(
+            windows_command_line(&args(&["diz \"oi\""])),
+            "\"diz \\\"oi\\\"\""
+        );
+        // Barras no fim antes da aspa de fechamento são dobradas.
+        assert_eq!(
+            windows_command_line(&args(&["C:\\a b\\"])),
+            "\"C:\\a b\\\\\""
+        );
+    }
+
+    #[test]
+    fn windows_list_keeps_dialogs_and_names_the_program() {
+        let list = parse_windows_list(
+            "0x1A2B\t420\tnotepad\tSem título - Bloco de Notas\r\n\
+             0x3C4D\t420\tnotepad\tSalvar como\n\
+             lixo\n\
+             0x5E6F\t77\t\tSem processo\n",
+        );
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].id, "0x1A2B");
+        assert_eq!(list[0].title, "Sem título - Bloco de Notas [notepad]");
+        assert_eq!(list[1].title, "Salvar como [notepad]");
+        assert_eq!(list[2].title, "Sem processo");
+    }
+
+    #[test]
+    fn window_lookup_prefers_id_then_exact_title_then_partial() {
+        let w = |id: &str, title: &str| WindowInfo {
+            id: id.into(),
+            title: title.into(),
+            elements: Vec::new(),
+        };
+        let all = vec![
+            w("0x1", "Documento - Word [winword]"),
+            w("0x2", "Word"),
+            w("0x3", "Calculadora [calculatorapp]"),
+        ];
+        assert_eq!(
+            find_window(all.clone(), "0X3").map(|w| w.id),
+            Some("0x3".into())
+        );
+        assert_eq!(
+            find_window(all.clone(), "word").map(|w| w.id),
+            Some("0x2".into())
+        );
+        assert_eq!(
+            find_window(all.clone(), "CALCULADORA").map(|w| w.id),
+            Some("0x3".into())
+        );
+        assert_eq!(
+            find_window(all.clone(), "winword").map(|w| w.id),
+            Some("0x1".into())
+        );
+        assert!(find_window(all, "excel").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helpers_that_hang_are_killed() {
+        let mut command = Command::new("sleep");
+        command.arg("5");
+        let started = Instant::now();
+        let (code, _, _) = run_with_timeout(command, Duration::from_millis(200)).unwrap();
+        assert_eq!(code, None);
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo oi; echo erro >&2; exit 3"]);
+        let (code, out, err) = run_with_timeout(command, HELPER_TIMEOUT).unwrap();
+        assert_eq!((code, out.trim(), err.trim()), (Some(3), "oi", "erro"));
     }
 
     #[test]
