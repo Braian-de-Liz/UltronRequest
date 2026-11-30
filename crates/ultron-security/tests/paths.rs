@@ -138,3 +138,57 @@ proptest! {
         );
     }
 }
+
+fn profile_strategy() -> impl Strategy<Value = AutonomyProfile> {
+    prop_oneof![
+        Just(AutonomyProfile::Observer),
+        Just(AutonomyProfile::Assisted),
+        Just(AutonomyProfile::TrustedProject),
+        Just(AutonomyProfile::AutonomousSandbox),
+    ]
+}
+
+fn risk_strategy() -> impl Strategy<Value = RiskLevel> {
+    prop_oneof![
+        Just(RiskLevel::L0),
+        Just(RiskLevel::L1),
+        Just(RiskLevel::L2),
+        Just(RiskLevel::L3),
+    ]
+}
+
+proptest! {
+    /// Uma aprovação para a chamada exata só converte `RequireApproval` em
+    /// `Allow`. Qualquer outra decisão (em especial `Deny` por L3, por falta
+    /// de regra ou pelo perfil Observer) permanece idêntica.
+    #[test]
+    fn an_approval_only_ever_resolves_require_approval(
+        profile in profile_strategy(),
+        risk in risk_strategy(),
+        external_effect in any::<bool>(),
+        has_rule in any::<bool>(),
+        content in "[a-z]{0,8}",
+    ) {
+        let rules = if has_rule {
+            vec![ToolRule { tool: "Write".to_owned(), risk, external_effect }]
+        } else {
+            Vec::new()
+        };
+        let config = PolicyConfig { profile, rules };
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let call = request("Write", &content);
+
+        let mut baseline = PolicyEngine::new(config.clone(), ultron_security::JsonlAudit::new(Vec::new()));
+        let without = baseline.decide(&call, now);
+
+        let mut approved = PolicyEngine::new(config, ultron_security::JsonlAudit::new(Vec::new()));
+        approved.grant_approval(&call, Uuid::from_u128(1), now, chrono::Duration::seconds(60));
+        let with = approved.decide(&call, now);
+
+        if matches!(without, PolicyDecision::RequireApproval { .. }) {
+            prop_assert!(with.is_allowed(), "aprovação deveria liberar: {with:?}");
+        } else {
+            prop_assert_eq!(with, without);
+        }
+    }
+}

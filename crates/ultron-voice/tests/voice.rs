@@ -171,6 +171,140 @@ fn critical_11_voice_commands_use_policy_engine_and_ambient_voice_never_confirms
     assert!(policy.decide(&request, now).is_allowed());
 }
 
+fn voice_policy(profile: AutonomyProfile) -> PolicyEngine<JsonlAudit<Vec<u8>>> {
+    PolicyEngine::new(
+        PolicyConfig {
+            profile,
+            rules: vec![
+                ToolRule {
+                    tool: "fs.delete".to_owned(),
+                    risk: RiskLevel::L2,
+                    external_effect: true,
+                },
+                ToolRule {
+                    tool: "shell.rm_rf".to_owned(),
+                    risk: RiskLevel::L3,
+                    external_effect: true,
+                },
+            ],
+        },
+        JsonlAudit::new(Vec::new()),
+    )
+}
+
+fn voice_request(root: &std::path::Path, tool: &str) -> PolicyRequest {
+    PolicyRequest::parse(ToolCall {
+        session_id: Uuid::from_u128(0x9999),
+        provider_id: "voice".to_owned(),
+        project: "ultron".to_owned(),
+        tool: tool.to_owned(),
+        input: json!({ "file_path": "config.json" }),
+        root: root.to_path_buf(),
+    })
+    .unwrap()
+}
+
+#[test]
+fn voice_cannot_confirm_a_call_that_was_never_asked_for() {
+    let dir = TempDir::new().unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap();
+    let mut policy = voice_policy(AutonomyProfile::Assisted);
+    let request = voice_request(dir.path(), "fs.delete");
+
+    // Nenhuma decisão foi tomada ainda: não há o que confirmar.
+    let err = confirm_l2_approval_by_voice(
+        &mut policy,
+        &request,
+        Uuid::from_u128(1),
+        false,
+        now,
+        Duration::seconds(60),
+    )
+    .unwrap_err();
+    assert!(matches!(err, VoiceError::NoPendingApproval));
+    assert!(matches!(
+        policy.decide(&request, now),
+        PolicyDecision::RequireApproval { .. }
+    ));
+}
+
+#[test]
+fn voice_confirmation_never_unlocks_denied_actions() {
+    let dir = TempDir::new().unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap();
+    let cases = [
+        (AutonomyProfile::Assisted, "shell.rm_rf"),
+        (AutonomyProfile::Assisted, "sem_regra"),
+        (AutonomyProfile::Observer, "fs.delete"),
+    ];
+    for (profile, tool) in cases {
+        let mut policy = voice_policy(profile);
+        let request = voice_request(dir.path(), tool);
+        assert!(
+            matches!(policy.decide(&request, now), PolicyDecision::Deny { .. }),
+            "{profile:?}/{tool}"
+        );
+
+        let err = confirm_l2_approval_by_voice(
+            &mut policy,
+            &request,
+            Uuid::from_u128(1),
+            false,
+            now,
+            Duration::seconds(60),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, VoiceError::NoPendingApproval),
+            "{profile:?}/{tool}"
+        );
+        assert!(
+            matches!(policy.decide(&request, now), PolicyDecision::Deny { .. }),
+            "{profile:?}/{tool}"
+        );
+    }
+}
+
+#[test]
+fn voice_confirmation_is_single_use() {
+    let dir = TempDir::new().unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap();
+    let mut policy = voice_policy(AutonomyProfile::Assisted);
+    let request = voice_request(dir.path(), "fs.delete");
+
+    assert!(matches!(
+        policy.decide(&request, now),
+        PolicyDecision::RequireApproval { .. }
+    ));
+    confirm_l2_approval_by_voice(
+        &mut policy,
+        &request,
+        Uuid::from_u128(1),
+        false,
+        now,
+        Duration::seconds(60),
+    )
+    .unwrap();
+    assert!(policy.decide(&request, now).is_allowed());
+
+    // Depois de usada, a chamada volta a exigir aprovação e precisa ser pedida
+    // de novo antes de a voz poder confirmá-la.
+    let err = confirm_l2_approval_by_voice(
+        &mut policy,
+        &request,
+        Uuid::from_u128(2),
+        false,
+        now,
+        Duration::seconds(60),
+    )
+    .unwrap_err();
+    assert!(matches!(err, VoiceError::NoPendingApproval));
+    assert!(matches!(
+        policy.decide(&request, now),
+        PolicyDecision::RequireApproval { .. }
+    ));
+}
+
 #[test]
 fn tts_plays_sentence_by_sentence_supports_barge_in_and_fallback() {
     let tts = RecordingTts::new();

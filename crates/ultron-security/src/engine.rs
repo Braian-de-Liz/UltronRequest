@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -57,6 +59,9 @@ pub struct PolicyEngine<A: AuditSink> {
     config: PolicyConfig,
     audit: A,
     approvals: ApprovalStore,
+    /// Chamadas que receberam `RequireApproval` e ainda aguardam o humano,
+    /// por (sessão, hash da chamada).
+    pending: HashSet<(Uuid, String)>,
 }
 
 impl<A: AuditSink> PolicyEngine<A> {
@@ -65,6 +70,7 @@ impl<A: AuditSink> PolicyEngine<A> {
             config,
             audit,
             approvals: ApprovalStore::default(),
+            pending: HashSet::new(),
         }
     }
 
@@ -93,12 +99,39 @@ impl<A: AuditSink> PolicyEngine<A> {
         self.approvals.grant(request, id, now, ttl)
     }
 
+    /// Esta chamada exata recebeu `RequireApproval` e ainda aguarda aprovação?
+    pub fn has_pending_approval(&self, request: &PolicyRequest) -> bool {
+        self.pending
+            .contains(&(request.session_id(), request.call_hash()))
+    }
+
+    /// Aprova uma chamada somente se ela estiver aguardando aprovação, ou
+    /// seja, se a última decisão para ela foi `RequireApproval`. Usado por
+    /// canais de confirmação que não exibem a chamada (ex.: voz): nada que
+    /// não tenha sido pedido ao humano pode ser aprovado por eles.
+    pub fn grant_pending_approval(
+        &mut self,
+        request: &PolicyRequest,
+        id: Uuid,
+        now: DateTime<Utc>,
+        ttl: chrono::Duration,
+    ) -> Option<ApprovalGrant> {
+        if !self.has_pending_approval(request) {
+            return None;
+        }
+        Some(self.approvals.grant(request, id, now, ttl))
+    }
+
     pub fn decide(&mut self, request: &PolicyRequest, now: DateTime<Utc>) -> PolicyDecision {
         self.decide_with_deadline(request, now, None)
     }
 
     /// Decide e audita. Prazo esgotado, erro interno e falha de auditoria
     /// resultam em negação (invariantes 1, 2 e 9).
+    ///
+    /// A regra é sempre avaliada primeiro. Uma aprovação só é consumida quando
+    /// a regra pede aprovação humana: ela nunca transforma `Deny` (L3, sem
+    /// regra, perfil Observer) em `Allow`.
     pub fn decide_with_deadline(
         &mut self,
         request: &PolicyRequest,
@@ -107,13 +140,26 @@ impl<A: AuditSink> PolicyEngine<A> {
     ) -> PolicyDecision {
         let (decision, approval_id) = if deadline.is_some_and(|deadline| now >= deadline) {
             (PolicyDecision::deny("prazo esgotado"), None)
-        } else if let Some(id) = self.approvals.consume(request, now) {
-            (
-                PolicyDecision::allow("aprovado para esta chamada"),
-                Some(id),
-            )
         } else {
-            (self.evaluate(request), None)
+            match self.evaluate(request) {
+                needs_approval @ PolicyDecision::RequireApproval { .. } => {
+                    let key = (request.session_id(), request.call_hash());
+                    match self.approvals.consume(request, now) {
+                        Some(id) => {
+                            self.pending.remove(&key);
+                            (
+                                PolicyDecision::allow("aprovado para esta chamada"),
+                                Some(id),
+                            )
+                        }
+                        None => {
+                            self.pending.insert(key);
+                            (needs_approval, None)
+                        }
+                    }
+                }
+                other => (other, None),
+            }
         };
 
         let entry = AuditEntry {

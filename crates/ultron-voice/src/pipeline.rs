@@ -39,10 +39,15 @@ pub fn route_voice_command<S: SttEngine, A: AuditSink>(
     })
 }
 
-/// Cenário Crítico 11: tenta confirmar uma aprovação pendente de ação L2+ por voz.
+/// Cenário Crítico 11: tenta confirmar por voz uma aprovação pendente.
 ///
 /// Se o áudio for ambiente (`is_ambient_audio = true`), a confirmação é sempre
 /// rejeitada com `VoiceError::AmbientVoiceCannotConfirmApproval`.
+///
+/// A voz só confirma o que já foi pedido ao humano: a chamada precisa estar
+/// aguardando aprovação no `PolicyEngine` (última decisão `RequireApproval`).
+/// Ações negadas (L3, sem regra, perfil Observer) ou que nunca foram
+/// avaliadas resultam em `VoiceError::NoPendingApproval`.
 pub fn confirm_l2_approval_by_voice<A: AuditSink>(
     policy: &mut PolicyEngine<A>,
     request: &PolicyRequest,
@@ -54,6 +59,8 @@ pub fn confirm_l2_approval_by_voice<A: AuditSink>(
     if is_ambient_audio {
         return Err(VoiceError::AmbientVoiceCannotConfirmApproval);
     }
-    policy.grant_approval(request, approval_id, now, ttl);
-    Ok(())
+    policy
+        .grant_pending_approval(request, approval_id, now, ttl)
+        .map(|_| ())
+        .ok_or(VoiceError::NoPendingApproval)
 }

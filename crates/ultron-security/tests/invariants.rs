@@ -195,6 +195,117 @@ fn approval_is_single_use_and_expires() {
 }
 
 #[test]
+fn approval_never_turns_a_deny_into_allow() {
+    // Invariante 1 + L3 "Negado": uma aprovação existente para a chamada
+    // exata não pode liberar o que a regra ou o perfil negam.
+    let dir = TempDir::new().unwrap();
+    let rules = [
+        ("Write", RiskLevel::L1, false),
+        ("creds.read", RiskLevel::L3, false),
+        ("email.send", RiskLevel::L1, true),
+    ];
+    let cases = [
+        (
+            AutonomyProfile::Assisted,
+            "creds.read",
+            "ação proibida pela política",
+        ),
+        (
+            AutonomyProfile::Assisted,
+            "sem_regra",
+            "sem regra aplicável",
+        ),
+        (
+            AutonomyProfile::Observer,
+            "Write",
+            "perfil Observer não executa ações",
+        ),
+        (
+            AutonomyProfile::Observer,
+            "email.send",
+            "perfil Observer não executa ações",
+        ),
+    ];
+    for (profile, tool, reason) in cases {
+        let (mut engine, audit) = make_engine(config(profile, &rules));
+        let request = request_in(dir.path(), 1, tool, json!({})).unwrap();
+        engine.grant_approval(&request, Uuid::from_u128(1), at(0), Duration::seconds(60));
+
+        let decision = engine.decide(&request, at(1));
+        assert_eq!(decision, PolicyDecision::deny(reason), "{profile:?}/{tool}");
+        let entry = audit.entries().pop().unwrap();
+        assert_eq!(entry.decision, AuditDecision::Deny);
+        assert_eq!(entry.approval_id, None, "{profile:?}/{tool}");
+    }
+}
+
+#[test]
+fn approval_is_not_consumed_by_calls_that_do_not_need_it() {
+    // No Autonomous Sandbox, L2 sem efeito externo já é permitido: a
+    // aprovação fica guardada, sem uso, e não aparece na auditoria.
+    let dir = TempDir::new().unwrap();
+    let request = write_request(dir.path(), 1, "x");
+    let (mut engine, audit) = make_engine(config(
+        AutonomyProfile::AutonomousSandbox,
+        &[("Write", RiskLevel::L2, false)],
+    ));
+    engine.grant_approval(&request, Uuid::from_u128(1), at(0), Duration::seconds(60));
+    assert_eq!(
+        engine.decide(&request, at(1)),
+        PolicyDecision::allow("operação dentro do sandbox autônomo")
+    );
+    assert_eq!(audit.entries().pop().unwrap().approval_id, None);
+    assert!(!engine.approvals().is_empty());
+}
+
+#[test]
+fn only_calls_awaiting_approval_can_be_granted_as_pending() {
+    let dir = TempDir::new().unwrap();
+    let rules = [
+        ("Write", RiskLevel::L2, false),
+        ("creds.read", RiskLevel::L3, false),
+    ];
+    let (mut engine, _audit) = make_engine(config(AutonomyProfile::Assisted, &rules));
+    let write = write_request(dir.path(), 1, "x");
+    let creds = request_in(dir.path(), 1, "creds.read", json!({})).unwrap();
+
+    // Nunca avaliada: nada pendente.
+    assert!(!engine.has_pending_approval(&write));
+    assert!(
+        engine
+            .grant_pending_approval(&write, Uuid::from_u128(1), at(0), Duration::seconds(60))
+            .is_none()
+    );
+
+    // Negada (L3): nunca fica pendente.
+    assert!(!engine.decide(&creds, at(0)).is_allowed());
+    assert!(!engine.has_pending_approval(&creds));
+    assert!(
+        engine
+            .grant_pending_approval(&creds, Uuid::from_u128(2), at(0), Duration::seconds(60))
+            .is_none()
+    );
+    assert!(!engine.decide(&creds, at(1)).is_allowed());
+
+    // RequireApproval: pendente até ser aprovada e usada.
+    assert!(matches!(
+        engine.decide(&write, at(0)),
+        PolicyDecision::RequireApproval { .. }
+    ));
+    assert!(engine.has_pending_approval(&write));
+    let grant = engine
+        .grant_pending_approval(&write, Uuid::from_u128(3), at(1), Duration::seconds(60))
+        .unwrap();
+    assert_eq!(grant.call_hash, write.call_hash());
+    assert!(engine.decide(&write, at(2)).is_allowed());
+    assert!(!engine.has_pending_approval(&write));
+
+    // A mesma chamada em outra sessão não herda a pendência.
+    let other_session = write_request(dir.path(), 2, "x");
+    assert!(!engine.has_pending_approval(&other_session));
+}
+
+#[test]
 fn approval_does_not_cross_sessions() {
     let dir = TempDir::new().unwrap();
     let first = write_request(dir.path(), 1, "x");

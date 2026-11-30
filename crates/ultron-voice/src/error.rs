@@ -20,6 +20,10 @@ pub enum VoiceError {
     RemoteUploadDenied,
     #[error("ação de L2 ou superior nunca pode ser confirmada apenas por voz de áudio ambiente")]
     AmbientVoiceCannotConfirmApproval,
+    #[error(
+        "nenhuma aprovação pendente para esta chamada: a voz só confirma ações que aguardam aprovação"
+    )]
+    NoPendingApproval,
     #[error("perfil de voz não encontrado: {0}")]
     ProfileNotFound(String),
     #[error("erro de I/O: {0}")]
