@@ -1,15 +1,48 @@
+import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { ShieldAlert } from 'lucide-react';
 
 import type { PendingApproval } from '../types/ultron';
 
 interface ApprovalModalProps {
   approval: PendingApproval | null;
-  onApprove: () => void;
-  onDeny: () => void;
+  /** Quantas aprovações aguardam na fila, contando a que está na tela. */
+  queued?: number;
+  onApprove: (approvalId: string) => void;
+  onDeny: (approvalId: string) => void;
 }
 
-export function ApprovalModal({ approval, onApprove, onDeny }: ApprovalModalProps) {
+export function ApprovalModal({ approval, queued = 1, onApprove, onDeny }: ApprovalModalProps) {
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const denyRef = useRef<HTMLButtonElement | null>(null);
+  const approvalId = approval?.id;
+
+  // Cada nova aprovação começa com o foco na opção segura (negar).
+  useEffect(() => {
+    if (approvalId) denyRef.current?.focus();
+  }, [approvalId]);
+
   if (!approval) return null;
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onDeny(approval.id);
+      return;
+    }
+    if (e.key !== 'Tab' || !modalRef.current) return;
+    const focusable = modalRef.current.querySelectorAll<HTMLElement>('button:not([disabled])');
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || !modalRef.current.contains(active))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (active === last || !modalRef.current.contains(active))) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
 
   return (
     <div
@@ -18,8 +51,9 @@ export function ApprovalModal({ approval, onApprove, onDeny }: ApprovalModalProp
       aria-modal="true"
       aria-labelledby="approval-title"
       data-testid="approval-modal"
+      onKeyDown={handleKeyDown}
     >
-      <div className="modal">
+      <div className="modal" ref={modalRef}>
         <div className="modal-head">
           <span className="modal-icon">
             <ShieldAlert size={18} />
@@ -56,10 +90,24 @@ export function ApprovalModal({ approval, onApprove, onDeny }: ApprovalModalProp
         </div>
 
         <div className="modal-actions">
-          <button type="button" className="btn btn--ghost" onClick={onDeny}>
+          {queued > 1 && (
+            <span className="modal-queue" data-testid="approval-queue">
+              +{queued - 1} na fila
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn btn--ghost"
+            ref={denyRef}
+            onClick={() => onDeny(approval.id)}
+          >
             Negar Execução
           </button>
-          <button type="button" className="btn btn--primary" onClick={onApprove}>
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => onApprove(approval.id)}
+          >
             Aprovar Esta Chamada
           </button>
         </div>

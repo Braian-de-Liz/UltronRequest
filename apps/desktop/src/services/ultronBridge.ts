@@ -152,7 +152,16 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-export function buildSimulatedResponse(prompt: string, providerId: ProviderId): {
+/**
+ * Aviso exibido enquanto a interface não está ligada ao Ultron Core.
+ * As respostas abaixo são de demonstração: nenhuma política é avaliada,
+ * nenhuma memória é consultada e nada é executado. Por isso elas não podem
+ * afirmar nada sobre política, auditoria ou fontes consultadas.
+ */
+export const DEMO_NOTICE =
+  'Modo demonstração: esta interface ainda não está ligada ao Ultron Core. As respostas são simuladas e nenhuma ação é executada.';
+
+export interface SimulatedResponse {
   chunks: string[];
   sources: Array<{ kind: 'sqlite' | 'vault' | 'graphify'; label: string }>;
   requiresApproval?: {
@@ -162,7 +171,9 @@ export function buildSimulatedResponse(prompt: string, providerId: ProviderId): 
     reason: string;
     input: Record<string, unknown>;
   };
-} {
+}
+
+export function buildSimulatedResponse(prompt: string, providerId: ProviderId): SimulatedResponse {
   const lower = prompt.toLowerCase();
 
   if (
@@ -174,20 +185,16 @@ export function buildSimulatedResponse(prompt: string, providerId: ProviderId): 
   ) {
     return {
       chunks: [
-        'Interceptado pelo ',
-        'PolicyEngine: ',
-        'operação sensível detectada com efeito externo (L2). ',
-        'Aguardando aprovação humana vinculada ao hash da chamada.',
+        '[Simulação] ',
+        'Este pedido demonstra o fluxo de aprovação de uma ação com efeito externo (L2). ',
+        'Como o Core não está conectado, nada será executado, aprovando ou não.',
       ],
-      sources: [
-        { kind: 'sqlite', label: 'audit_events (L2)' },
-        { kind: 'graphify', label: 'PolicyEngine::decide' },
-      ],
+      sources: [],
       requiresApproval: {
         tool: 'browser.submit_form',
         risk: 'L2',
         externalEffect: true,
-        reason: 'Ação com efeito externo exige aprovação humana explícita fora do sandbox.',
+        reason: 'Demonstração: no Core real, ações com efeito externo exigem aprovação humana explícita.',
         input: {
           target: 'https://deploy.local/release',
           action: 'publish_build',
@@ -197,29 +204,13 @@ export function buildSimulatedResponse(prompt: string, providerId: ProviderId): 
     };
   }
 
-  if (lower.includes('kiro') || providerId === 'kiro-acp') {
-    return {
-      chunks: [
-        '[Kiro ACP // JSON-RPC 2.0] ',
-        'Capacidades negociadas (streaming, permission_requests, mcp_support). ',
-        'Contexto recuperado do Vault FTS5 e delegação isolada pronta para execução segura.',
-      ],
-      sources: [
-        { kind: 'vault', label: 'Projects/Ultron/Overview.md' },
-        { kind: 'graphify', label: 'KiroAcpProvider::initialize' },
-      ],
-    };
-  }
-
+  const who = providerId === 'kiro-acp' || lower.includes('kiro') ? 'kiro-acp' : providerId;
   return {
     chunks: [
-      `[${providerId}] `,
-      'Análise concluída com contexto operacional do SQLite e índice FTS5 do Vault. ',
-      'Nenhuma violação de política detectada; todos os eventos foram registrados na trilha de auditoria.',
+      `[Simulação · ${who}] `,
+      'Recebi o pedido, mas o Core não está conectado: nenhum provedor foi chamado, ',
+      'nenhuma política foi avaliada e nada foi executado.',
     ],
-    sources: [
-      { kind: 'sqlite', label: 'sessions & events (WAL)' },
-      { kind: 'vault', label: 'Vault FTS5 (unicode61)' },
-    ],
+    sources: [],
   };
 }

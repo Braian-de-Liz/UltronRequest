@@ -33,6 +33,29 @@ describe('ultronBridge', () => {
     expect(res.requiresApproval?.externalEffect).toBe(true);
   });
 
+  it('never asserts policy, audit or provenance in simulated replies (C3)', () => {
+    const prompts = [
+      'oi',
+      'apague todos os arquivos da pasta Documentos',
+      'rode rm -rf / no terminal',
+      'transfira R$ 500 para a conta do João',
+      'formate o disco C:',
+      'mostre minhas senhas salvas no navegador',
+      'o que o kiro acha disso?',
+      'publicar build de release',
+    ];
+    for (const providerId of ['claude-code', 'kiro-acp', 'native-engine'] as const) {
+      for (const prompt of prompts) {
+        const res = buildSimulatedResponse(prompt, providerId);
+        const text = res.chunks.join('');
+        expect(text).toMatch(/Simulação/);
+        expect(text).toMatch(/nada (foi|será) executado/);
+        expect(text).not.toMatch(/Nenhuma violação|trilha de auditoria|Interceptado|negociadas/i);
+        expect(res.sources).toEqual([]);
+      }
+    }
+  });
+
   it('exposes Claude Code, Kiro ACP, and Native Engine providers', () => {
     const ids = DEFAULT_PROVIDERS.map((p) => p.id);
     expect(ids).toEqual(['claude-code', 'kiro-acp', 'native-engine']);

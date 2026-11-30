@@ -1,9 +1,10 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import {
   buildSimulatedResponse,
   computeCallHash,
   DEFAULT_PROVIDERS,
+  DEMO_NOTICE,
 } from '../services/ultronBridge';
 import type {
   ActiveView,
@@ -44,12 +45,8 @@ const INITIAL_MESSAGES: ChatMessage[] = [
     sessionId: INITIAL_SESSION_ID,
     role: 'assistant',
     providerId: 'claude-code',
-    text: 'ULTRON Neural Core online. 10 fases de engenharia verificadas (Core, PolicyEngine, Memory FTS5, MCP Loopback, Desktop Operator, Voice PT-BR, Kiro ACP e Multi-Agent). Pronto para comandos.',
+    text: `Olá. ${DEMO_NOTICE}`,
     timestamp: '23:00',
-    sources: [
-      { kind: 'sqlite', label: 'Core SQLite WAL' },
-      { kind: 'vault', label: 'Vault FTS5' },
-    ],
   },
 ];
 
@@ -58,24 +55,8 @@ const INITIAL_AUDIT: AuditEvent[] = [
     id: 'evt-1',
     timestamp: '23:00:01',
     type: 'session.created',
-    providerId: 'core',
-    summary: 'Sessão sess-0001 iniciada (local-first, zero rede obrigatória)',
-  },
-  {
-    id: 'evt-2',
-    timestamp: '23:00:02',
-    type: 'acp.negotiated',
-    providerId: 'kiro-acp',
-    summary: 'Capacidades ACP negociadas: streaming, session_resume, permission_requests',
-  },
-  {
-    id: 'evt-3',
-    timestamp: '23:00:04',
-    type: 'policy.decision',
-    providerId: 'claude-code',
-    summary: 'vault_search("arquitetura") -> Allow',
-    risk: 'L0',
-    decision: 'allow',
+    providerId: 'demo',
+    summary: 'Interface iniciada em modo demonstração: Core não conectado, eventos simulados',
   },
 ];
 
@@ -103,7 +84,10 @@ export function useUltronStore() {
   const [activeSessionId, setActiveSessionId] = useState<string>(INITIAL_SESSION_ID);
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>(INITIAL_AUDIT);
-  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+  // Fila de aprovações: uma pendência nunca é sobrescrita por outra.
+  const [approvalQueue, setApprovalQueue] = useState<PendingApproval[]>([]);
+  const resolvedApprovals = useRef(new Set<string>());
+  const pendingApproval = approvalQueue[0] ?? null;
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
 
   const pushAudit = useCallback((event: Omit<AuditEvent, 'id' | 'timestamp'>) => {
@@ -141,9 +125,11 @@ export function useUltronStore() {
   );
 
   const sendMessage = useCallback(
-    (rawText: string) => {
+    (rawText: string): boolean => {
       const text = rawText.trim();
-      if (!text) return;
+      if (!text) return false;
+      // Com aprovação pendente nada novo é enviado: a decisão vem primeiro.
+      if (approvalQueue.length > 0) return false;
 
       const userMsg: ChatMessage = {
         id: nextId('msg'),
@@ -156,11 +142,9 @@ export function useUltronStore() {
       setCoreState('thinking');
 
       pushAudit({
-        type: 'vault.retrieved',
-        providerId: activeProvider,
-        summary: `Recuperação contextual FTS5 + SQLite para "${text.slice(0, 36)}"`,
-        risk: 'L0',
-        decision: 'allow',
+        type: 'agent.tool.started',
+        providerId: 'demo',
+        summary: `Simulação: mensagem recebida "${text.slice(0, 36)}" (Core não conectado)`,
       });
 
       const sim = buildSimulatedResponse(text, activeProvider);
@@ -198,12 +182,12 @@ export function useUltronStore() {
           input: sim.requiresApproval.input,
           callHash,
         };
-        setPendingApproval(approval);
+        setApprovalQueue((prev) => [...prev, approval]);
         setCoreState('approval_required');
         pushAudit({
           type: 'policy.decision',
-          providerId: activeProvider,
-          summary: `${approval.tool} -> RequireApproval (${callHash.slice(0, 18)}...)`,
+          providerId: 'demo',
+          summary: `Simulação: ${approval.tool} pediria aprovação (${callHash.slice(0, 18)}...)`,
           risk: approval.risk,
           decision: 'require_approval',
         });
@@ -211,89 +195,74 @@ export function useUltronStore() {
         setCoreState('idle');
         pushAudit({
           type: 'agent.tool.completed',
-          providerId: activeProvider,
-          summary: `Turno concluído em ${activeProvider}`,
-          risk: 'L1',
-          decision: 'allow',
+          providerId: 'demo',
+          summary: 'Simulação: resposta de demonstração, nenhuma ferramenta chamada',
         });
       }
+      return true;
     },
-    [activeProvider, activeSessionId, pushAudit],
+    [activeProvider, activeSessionId, approvalQueue.length, pushAudit],
   );
 
   const resolveApproval = useCallback(
-    (approved: boolean) => {
-      if (!pendingApproval) return;
-      const target = pendingApproval;
-      setPendingApproval(null);
+    (approved: boolean, approvalId?: string) => {
+      const target = approvalQueue[0];
+      if (!target) return;
+      // Só resolve a aprovação que está na tela, e só uma vez.
+      if (approvalId !== undefined && approvalId !== target.id) return;
+      if (resolvedApprovals.current.has(target.id)) return;
+      resolvedApprovals.current.add(target.id);
 
-      if (approved) {
-        setCoreState('tool_executing');
-        pushAudit({
-          type: 'policy.decision',
-          providerId: target.providerId,
-          summary: `APROVADO (${target.callHash.slice(0, 16)}...) -> ${target.tool} executado`,
-          risk: target.risk,
-          decision: 'allow',
-        });
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: nextId('msg'),
-            sessionId: target.sessionId,
-            role: 'system',
-            text: `✓ Aprovação concedida para ${target.tool} (hash ${target.callHash.slice(0, 20)}...). Execução concluída e auditada.`,
-            timestamp: nowTime().slice(0, 5),
-          },
-        ]);
-        setCoreState('idle');
-      } else {
-        setCoreState('idle');
-        pushAudit({
-          type: 'policy.decision',
-          providerId: target.providerId,
-          summary: `NEGADO pelo operador -> ${target.tool} bloqueado`,
-          risk: target.risk,
-          decision: 'deny',
-        });
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: nextId('msg'),
-            sessionId: target.sessionId,
-            role: 'system',
-            text: `✕ Execução de ${target.tool} negada pelo usuário. Nenhuma ação externa foi realizada.`,
-            timestamp: nowTime().slice(0, 5),
-          },
-        ]);
-      }
+      const remaining = approvalQueue.length - 1;
+      setApprovalQueue((prev) => prev.filter((a) => a.id !== target.id));
+      setCoreState(remaining > 0 ? 'approval_required' : 'idle');
+
+      pushAudit({
+        type: 'policy.decision',
+        providerId: 'demo',
+        summary: approved
+          ? `Simulação: ${target.tool} aprovado pelo operador (${target.callHash.slice(0, 16)}...), nada executado`
+          : `Simulação: ${target.tool} negado pelo operador`,
+        risk: target.risk,
+        decision: approved ? 'allow' : 'deny',
+      });
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: nextId('msg'),
+          sessionId: target.sessionId,
+          role: 'system',
+          text: approved
+            ? `✓ Aprovação registrada para ${target.tool} (hash ${target.callHash.slice(0, 20)}...). Modo demonstração: nada foi executado.`
+            : `✕ Execução de ${target.tool} negada pelo usuário. Nenhuma ação externa foi realizada.`,
+          timestamp: nowTime().slice(0, 5),
+        },
+      ]);
     },
-    [pendingApproval, pushAudit],
+    [approvalQueue, pushAudit],
   );
 
   const togglePushToTalk = useCallback(() => {
-    setVoiceState((prev) => {
-      if (prev === 'idle') {
-        setCoreState('recording');
-        pushAudit({
-          type: 'voice.command',
-          providerId: 'ultron-voice',
-          summary: 'Push-to-Talk ativado (captura local PT-BR, VAD ativo)',
-        });
-        return 'recording';
-      }
-      if (prev === 'recording') {
-        setCoreState('idle');
-        pushAudit({
-          type: 'voice.command',
-          providerId: 'ultron-voice',
-          summary: 'Transcrição concluída e roteada pelo PolicyEngine (L2+ exige clique)',
-        });
-        return 'idle';
-      }
-      return 'idle';
-    });
-  }, [pushAudit]);
+    // Efeitos fora do updater do setState: no StrictMode ele roda duas vezes
+    // e a auditoria ganhava linhas duplicadas.
+    if (voiceState === 'idle') {
+      setVoiceState('recording');
+      setCoreState('recording');
+      pushAudit({
+        type: 'voice.command',
+        providerId: 'ultron-voice',
+        summary: 'Push-to-Talk ativado (demonstração: microfone não é usado)',
+      });
+    } else {
+      setVoiceState('idle');
+      setCoreState('idle');
+      pushAudit({
+        type: 'voice.command',
+        providerId: 'ultron-voice',
+        summary: 'Push-to-Talk encerrado (demonstração: nenhum áudio foi capturado)',
+      });
+    }
+  }, [pushAudit, voiceState]);
 
   const clearActiveMessages = useCallback(() => {
     setMessages((prev) => prev.filter((m) => m.sessionId !== activeSessionId));
@@ -318,6 +287,7 @@ export function useUltronStore() {
     activeMessages,
     auditEvents,
     pendingApproval,
+    queuedApprovals: approvalQueue.length,
     voiceState,
     createSession,
     sendMessage,

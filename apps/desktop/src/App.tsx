@@ -15,6 +15,7 @@ import { AgentMonitorPanel } from './components/AgentMonitorPanel';
 import { ApprovalModal } from './components/ApprovalModal';
 import { KnowledgeGraph3D } from './components/KnowledgeGraph3D';
 import { NeuralCoreScene } from './components/NeuralCoreScene';
+import { DEMO_NOTICE } from './services/ultronBridge';
 import { useUltronStore } from './stores/useUltronStore';
 import type { ActiveView, AutonomyProfile, ProviderId } from './types/ultron';
 
@@ -62,8 +63,8 @@ export function App() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!draft.trim()) return;
-    store.sendMessage(draft);
-    setDraft('');
+    // Se o envio for recusado (aprovação pendente), o rascunho fica no campo.
+    if (store.sendMessage(draft)) setDraft('');
   };
 
   const activeStatusLine =
@@ -77,13 +78,20 @@ export function App() {
 
   const isRecording = store.voiceState === 'recording';
   const hasUserMessages = store.activeMessages.some((m) => m.role === 'user');
+  // Com aprovação pendente o resto da interface fica inerte: nada de digitar,
+  // trocar de sessão ou disparar outra ação por trás do modal.
+  const awaitingApproval = store.pendingApproval !== null;
+
+  useEffect(() => {
+    if (awaitingApproval) setMenu(null);
+  }, [awaitingApproval]);
 
   return (
     <div
       className={`shell ${store.companionMode ? 'shell--companion' : ''}`}
       data-testid="ultron-app"
     >
-      <header className="topbar">
+      <header className="topbar" inert={awaitingApproval}>
         <div className="topbar-left">
           <button
             type="button"
@@ -98,6 +106,9 @@ export function App() {
           <div className="brand">
             <span className="brand-mark" aria-hidden="true" />
             <h1 className="brand-name">Ultron</h1>
+            <span className="demo-badge" title={DEMO_NOTICE} data-testid="demo-badge">
+              Demonstração
+            </span>
           </div>
         </div>
 
@@ -217,7 +228,7 @@ export function App() {
         </div>
       )}
 
-      <main className="layout">
+      <main className="layout" inert={awaitingApproval}>
         <section className="stage">
           {store.activeView === 'graph' && <KnowledgeGraph3D />}
 
@@ -297,7 +308,9 @@ export function App() {
             <input
               type="text"
               className="composer-input"
-              placeholder="Envie um comando..."
+              placeholder={awaitingApproval ? 'Aguardando sua aprovação…' : 'Envie um comando...'}
+              aria-label="Mensagem"
+              disabled={awaitingApproval}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
@@ -305,7 +318,7 @@ export function App() {
               type="submit"
               className="send-btn"
               aria-label="Enviar mensagem"
-              disabled={!draft.trim()}
+              disabled={!draft.trim() || awaitingApproval}
             >
               <ArrowUp size={16} />
             </button>
@@ -315,8 +328,9 @@ export function App() {
 
       <ApprovalModal
         approval={store.pendingApproval}
-        onApprove={() => store.resolveApproval(true)}
-        onDeny={() => store.resolveApproval(false)}
+        queued={store.queuedApprovals}
+        onApprove={(id) => store.resolveApproval(true, id)}
+        onDeny={(id) => store.resolveApproval(false, id)}
       />
     </div>
   );
