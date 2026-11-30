@@ -8,6 +8,7 @@
 mod app;
 mod approval_server;
 mod approvals;
+pub mod cli_anything;
 pub mod commands;
 pub mod config;
 pub mod dto;

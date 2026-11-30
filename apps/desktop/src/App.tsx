@@ -272,6 +272,14 @@ export function App() {
                 <dt>Voz</dt>
                 <dd>{store.status.voice.detail}</dd>
               </div>
+              <div>
+                <dt>Programas</dt>
+                <dd>
+                  {store.status.cliTools?.length
+                    ? `${store.status.cliTools.join(', ')} · via CLI-Anything`
+                    : 'nenhum CLI do CLI-Anything instalado'}
+                </dd>
+              </div>
               {store.status.providers
                 .filter((p) => !p.available)
                 .map((p) => (

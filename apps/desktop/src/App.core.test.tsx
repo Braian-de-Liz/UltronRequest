@@ -199,7 +199,18 @@ describe('Ultron ligado ao Core', () => {
     const select = screen.getByLabelText('Provedor ativo');
     expect(screen.getByRole('option', { name: /Native Engine \(indisponível\)/ })).toBeDisabled();
     expect(screen.getByTestId('core-status')).toHaveTextContent('/home/eu/ultron');
+    expect(screen.getByTestId('core-status')).toHaveTextContent('nenhum CLI do CLI-Anything instalado');
     expect(select).toHaveValue('claude-code');
+  });
+
+  it('lista os programas que o Core controla pelo CLI-Anything', async () => {
+    backend.st = status({ cliTools: ['blender', 'gimp'] });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+
+    await user.click(screen.getByRole('button', { name: 'Configurações' }));
+    expect(screen.getByTestId('core-status')).toHaveTextContent('blender, gimp · via CLI-Anything');
   });
 
   it('mostra auditoria real e o estado vazio do grafo sem vault', async () => {

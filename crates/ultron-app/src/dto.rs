@@ -96,6 +96,10 @@ pub struct AppStatus {
     pub desktop_windows: bool,
     /// Dá para digitar e clicar em outras janelas neste sistema.
     pub desktop_input: bool,
+    /// Programas com CLI do CLI-Anything (`cli-anything-<nome>`) no PATH,
+    /// disponíveis para o motor Nativo.
+    #[serde(default)]
+    pub cli_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

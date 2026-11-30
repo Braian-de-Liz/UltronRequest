@@ -72,6 +72,7 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 | Memória | `ULTRON_VAULT` apontando para um vault Markdown/Obsidian |
 | Voz | `whisper-cli` + `ULTRON_WHISPER_MODEL` para ouvir; `espeak-ng`/`say`/SAPI para falar |
 | Operar janelas | Linux/X11: `wmctrl`, `xdotool` e acessibilidade (`python3-pyatspi`; `ULTRON_ATSPI_PYTHON` se o Python padrão não tiver); Windows: UI Automation; macOS: System Events. Digitar e clicar sempre pedem aprovação |
+| Programas sem integração | CLIs do [CLI-Anything](https://github.com/HKUDS/CLI-Anything) (`cli-anything-<programa>`) no PATH viram ferramentas do motor Nativo; `ULTRON_CLI_ANYTHING=off` desliga. Rodar comando sempre pede aprovação |
 
 Para conferir com um modelo de verdade (fora da suíte normal):
 
@@ -84,6 +85,38 @@ cargo test -p ultron-app --test live claude -- --ignored --nocapture   # CLI `cl
 A chave de API nunca vai para o `config.json`: ele guarda só o nome da
 variável (`api_key_env`). O que estiver faltando aparece nas Configurações,
 com o motivo, em vez de derrubar o app.
+
+## Programas sem integração (CLI-Anything)
+
+O [CLI-Anything](https://github.com/HKUDS/CLI-Anything) (Apache-2.0) faz o
+Claude Code escrever uma linha de comando para um programa que não tem MCP
+nem API (GIMP, Blender, Inkscape, LibreOffice, Draw.io, Godot...). O Ultron
+usa esses CLIs depois de instalados:
+
+```bash
+# No Claude Code (uma vez):
+/plugin marketplace add HKUDS/CLI-Anything
+/plugin install cli-anything
+/cli-anything ./gimp              # gera gimp/agent-harness
+
+# Instala o CLI gerado (Python 3.10+) e confere:
+cd gimp/agent-harness && pip install -e .
+cli-anything-gimp --help
+```
+
+Ao abrir, o Ultron procura `cli-anything-*` no PATH e mostra os programas
+encontrados nas Configurações. O motor Nativo ganha três ferramentas:
+
+| Ferramenta | Risco | O que faz |
+| ---------- | ----- | --------- |
+| `cli_list` | L0 | Lista os programas disponíveis |
+| `cli_help` | L1 | Ajuda do CLI ou de um subcomando (`--help`) |
+| `cli_run` | L2 + efeito externo | Roda um comando com `--json`, **sem shell**, na pasta do projeto; tempo limite de 5 min (o grupo de processos inteiro é encerrado) e saída truncada em 64 KB |
+
+`cli_run` pede aprovação em todos os perfis, inclusive no sandbox autônomo:
+o comando mexe de verdade no programa e nos arquivos. Teste primeiro numa
+cópia. No modo Claude Code, o próprio Claude chama `cli-anything-*` pelo
+Bash, e o `ultron-hook` aplica a política a esse comando como a qualquer outro.
 
 ## Comandos
 

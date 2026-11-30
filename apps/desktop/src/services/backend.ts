@@ -29,6 +29,8 @@ export interface AppStatusDto {
   voice: { stt: boolean; tts: boolean; detail: string };
   desktopWindows: boolean;
   desktopInput: boolean;
+  /** Programas com CLI do CLI-Anything no PATH (ausente em Cores antigos). */
+  cliTools?: string[];
 }
 
 export interface SessionDto {

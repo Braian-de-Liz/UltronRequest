@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -16,6 +17,8 @@ use ultron_desktop::OsOperator;
 use ultron_memory::VaultIndex;
 use ultron_providers::ToolDefinition;
 use ultron_security::{RiskLevel, ToolRule, normalize_under};
+
+use crate::cli_anything::{self, Harness};
 
 pub const READ_FILE: &str = "read_file";
 pub const LIST_DIR: &str = "list_dir";
@@ -29,6 +32,14 @@ pub const FOCUS_WINDOW: &str = "focus_window";
 pub const LAUNCH_APP: &str = "launch_app";
 pub const TYPE_TEXT: &str = "type_text";
 pub const CLICK_ELEMENT: &str = "click_element";
+pub const CLI_LIST: &str = "cli_list";
+pub const CLI_HELP: &str = "cli_help";
+pub const CLI_RUN: &str = "cli_run";
+
+/// Tempo limite de um comando dos CLIs do CLI-Anything (render no Blender,
+/// exportação no LibreOffice... podem demorar).
+const CLI_RUN_TIMEOUT: Duration = Duration::from_secs(300);
+const CLI_HELP_TIMEOUT: Duration = Duration::from_secs(20);
 
 const MAX_READ_BYTES: usize = 64 * 1024;
 const MAX_FILE_FOR_SEARCH: u64 = 1024 * 1024;
@@ -65,6 +76,12 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         // Agir em outra janela pode enviar, apagar ou comprar: sempre aprovação.
         rule(TYPE_TEXT, RiskLevel::L2, true),
         rule(CLICK_ELEMENT, RiskLevel::L2, true),
+        // CLI-Anything: listar é consulta; a ajuda roda o programa, mas só
+        // para ler; o comando mexe de verdade no programa e nos arquivos
+        // (e alguns, como n8n ou OBS, falam com o mundo): sempre aprovação.
+        rule(CLI_LIST, RiskLevel::L0, false),
+        rule(CLI_HELP, RiskLevel::L1, false),
+        rule(CLI_RUN, RiskLevel::L2, true),
     ]
 }
 
@@ -75,6 +92,7 @@ pub struct AppTools {
     vault: Option<Arc<Mutex<VaultIndex>>>,
     os: Option<Arc<dyn OsOperator>>,
     project: Option<String>,
+    cli: Arc<Vec<Harness>>,
 }
 
 impl std::fmt::Debug for AppTools {
@@ -83,6 +101,7 @@ impl std::fmt::Debug for AppTools {
             .field("root", &self.root)
             .field("vault", &self.vault.is_some())
             .field("os", &self.os.is_some())
+            .field("cli", &self.cli.len())
             .finish()
     }
 }
@@ -94,6 +113,72 @@ impl AppTools {
             vault: None,
             os: None,
             project: None,
+            cli: Arc::new(Vec::new()),
+        }
+    }
+
+    /// CLIs do CLI-Anything que o agente pode usar (ver `cli_anything::discover`).
+    pub fn with_cli_harnesses(mut self, harnesses: Vec<Harness>) -> Self {
+        self.cli = Arc::new(harnesses);
+        self
+    }
+
+    fn harness(&self, input: &Value) -> Result<&Harness, String> {
+        let name = str_field(input, "program")?;
+        self.cli.iter().find(|h| h.name == name).ok_or_else(|| {
+            format!(
+                "CLI '{name}' não instalado; disponíveis: {}",
+                self.cli_names()
+            )
+        })
+    }
+
+    fn cli_names(&self) -> String {
+        if self.cli.is_empty() {
+            return String::from("nenhum");
+        }
+        self.cli
+            .iter()
+            .map(|h| h.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn cli_call(&self, tool: &str, input: &Value) -> Result<String, String> {
+        match tool {
+            CLI_LIST => Ok(if self.cli.is_empty() {
+                String::from("nenhum CLI do CLI-Anything instalado")
+            } else {
+                self.cli
+                    .iter()
+                    .map(|h| format!("{} ({}{})", h.name, cli_anything::PREFIX, h.name))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }),
+            CLI_HELP => {
+                let harness = self.harness(input)?;
+                let mut args: Vec<String> = string_array(input, "command")?;
+                args.push(String::from("--help"));
+                cli_anything::run(&harness.path, &args, &self.root, CLI_HELP_TIMEOUT)
+            }
+            CLI_RUN => {
+                let harness = self.harness(input)?;
+                let args = string_array(input, "args")?;
+                if args.is_empty() {
+                    return Err(String::from(
+                        "campo 'args' vazio; o modo interativo não é usado pelo agente",
+                    ));
+                }
+                // `--json` primeiro: resposta organizada, que o modelo lê melhor.
+                let json = input.get("json").and_then(Value::as_bool).unwrap_or(true);
+                let mut full = Vec::with_capacity(args.len() + 1);
+                if json && !args.iter().any(|a| a == "--json") {
+                    full.push(String::from("--json"));
+                }
+                full.extend(args);
+                cli_anything::run(&harness.path, &full, &self.root, CLI_RUN_TIMEOUT)
+            }
+            _ => Err(format!("ferramenta desconhecida: {tool}")),
         }
     }
 
@@ -377,6 +462,23 @@ fn str_field<'a>(input: &'a Value, field: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("campo obrigatório '{field}' ausente"))
 }
 
+/// Lista de strings opcional; qualquer item que não seja texto é erro (em
+/// vez de ser descartado em silêncio e mudar o comando).
+fn string_array(input: &Value, field: &str) -> Result<Vec<String>, String> {
+    match input.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("'{field}' deve ser uma lista de textos"))
+            })
+            .collect(),
+        Some(_) => Err(format!("'{field}' deve ser uma lista de textos")),
+    }
+}
+
 fn def(name: &str, description: &str, schema: Value) -> ToolDefinition {
     ToolDefinition {
         name: name.to_owned(),
@@ -401,6 +503,7 @@ impl ToolRuntime for AppTools {
             VAULT_READ => this.vault_read(&input),
             LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | LAUNCH_APP | TYPE_TEXT
             | CLICK_ELEMENT => this.os_call(&tool, &input),
+            CLI_LIST | CLI_HELP | CLI_RUN => this.cli_call(&tool, &input),
             other => Err(format!("ferramenta desconhecida: {other}")),
         })
         .await
@@ -519,6 +622,46 @@ impl ToolRuntime for AppTools {
                         "element": { "type": "string" },
                     },
                     "required": ["window", "element"],
+                }),
+            ));
+        }
+        if !self.cli.is_empty() {
+            let program = json!({
+                "type": "string",
+                "enum": self.cli.iter().map(|h| h.name.clone()).collect::<Vec<_>>(),
+                "description": "Programa (cli-anything-<programa>)",
+            });
+            let strings = json!({ "type": "array", "items": { "type": "string" } });
+            defs.push(def(
+                CLI_LIST,
+                "Lista os programas que o Ultron controla por linha de comando (CLI-Anything).",
+                json!({ "type": "object", "properties": {} }),
+            ));
+            defs.push(def(
+                CLI_HELP,
+                "Mostra a ajuda do CLI de um programa, ou de um subcomando dele. Use antes de cli_run.",
+                json!({
+                    "type": "object",
+                    "properties": { "program": program, "command": strings },
+                    "required": ["program"],
+                }),
+            ));
+            defs.push(def(
+                CLI_RUN,
+                &format!(
+                    "Roda um comando no CLI de um programa ({}), sem shell, na pasta do projeto. \
+                     Mexe de verdade no programa e nos arquivos: pede aprovação do usuário. \
+                     Ex.: program=\"gimp\", args=[\"layer\",\"add\",\"-n\",\"Fundo\"].",
+                    self.cli_names()
+                ),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "program": program,
+                        "args": strings,
+                        "json": { "type": "boolean", "description": "Pedir saída em JSON (padrão: sim)" },
+                    },
+                    "required": ["program", "args"],
                 }),
             ));
         }

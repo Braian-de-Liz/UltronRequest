@@ -88,6 +88,7 @@ struct Inner {
     _approval_server: Option<ApprovalServer>,
     stt: Option<CommandStt>,
     tts: Option<Arc<CommandTts>>,
+    cli_tools: Vec<String>,
 }
 
 impl std::fmt::Debug for UltronApp {
@@ -407,6 +408,19 @@ impl UltronApp {
         // Motor Nativo
         let mut native = None;
         let os = Arc::new(NativeOsOperator::new());
+        // CLIs do CLI-Anything instalados no PATH (`cli-anything-<programa>`).
+        let cli_harnesses = if crate::cli_anything::enabled_by_env(
+            std::env::var(crate::cli_anything::ENV_SWITCH)
+                .ok()
+                .as_deref(),
+        ) {
+            std::env::var_os("PATH")
+                .map(|path| crate::cli_anything::discover(&path))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let cli_tools: Vec<String> = cli_harnesses.iter().map(|h| h.name.clone()).collect();
         if let Some(settings) = &config.native {
             let key = settings
                 .api_key_env
@@ -447,7 +461,9 @@ impl UltronApp {
             {
                 Err(err) => err,
                 Ok(llm) => {
-                    let mut tools = AppTools::new(&root).with_os(os.clone());
+                    let mut tools = AppTools::new(&root)
+                        .with_os(os.clone())
+                        .with_cli_harnesses(cli_harnesses.clone());
                     if let Some(vault) = &vault {
                         tools = tools.with_vault(vault.clone(), None);
                     }
@@ -548,6 +564,7 @@ impl UltronApp {
                 _approval_server: approval_server,
                 stt,
                 tts,
+                cli_tools,
             }),
         })
     }
@@ -582,6 +599,7 @@ impl UltronApp {
             },
             desktop_windows: NativeOsOperator::can_list_windows(),
             desktop_input: NativeOsOperator::can_drive_input(),
+            cli_tools: i.cli_tools.clone(),
         }
     }
 
