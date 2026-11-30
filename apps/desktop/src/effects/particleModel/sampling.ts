@@ -105,50 +105,242 @@ export function geometryFromObject(root: THREE.Object3D): THREE.BufferGeometry |
 /** `toNonIndexed` avisa no console se a geometria já não tem índice. */
 const flat = (g: THREE.BufferGeometry) => (g.index ? g.toNonIndexed() : g);
 
-export type ShapeId = 'knot' | 'crystal' | 'ring';
+/** Deixa só posição e normal, para todas as peças poderem ser unidas. */
+function clean(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const f = flat(g);
+  for (const name of Object.keys(f.attributes)) {
+    if (name !== 'position' && name !== 'normal') f.deleteAttribute(name);
+  }
+  if (!f.getAttribute('normal')) f.computeVertexNormals();
+  return f;
+}
 
+function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  return mergeGeometries(parts.map(clean), false);
+}
+
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+
+/** Cilindro fino ligando dois pontos (arestas da rede, trilhas do chip). */
+function beam(a: THREE.Vector3, b: THREE.Vector3, radius: number, sides = 6): THREE.BufferGeometry {
+  const dir = b.clone().sub(a);
+  const g = new THREE.CylinderGeometry(radius, radius, dir.length(), sides, 1, true);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(Y_AXIS, dir.normalize()));
+  g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+  return g;
+}
+
+export type ShapeId = 'brain' | 'network' | 'chip' | 'eye' | 'letters';
+
+/** Ordem em que o modelo alterna sozinho. */
 export const SHAPES: Array<{ id: ShapeId; label: string }> = [
-  { id: 'knot', label: 'Nó' },
-  { id: 'crystal', label: 'Cristal' },
-  { id: 'ring', label: 'Anéis' },
+  { id: 'brain', label: 'Cérebro' },
+  { id: 'network', label: 'Rede neural' },
+  { id: 'chip', label: 'Chip' },
+  { id: 'eye', label: 'Olho' },
+  { id: 'letters', label: 'IA' },
 ];
+
+/** Hemisfério com sulcos e giros, lado interno achatado. */
+function hemisphere(side: 1 | -1): THREE.BufferGeometry {
+  const g = new THREE.SphereGeometry(1, 200, 140);
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const { x, y, z } = v;
+    // Dobras: ondas entortadas por outras ondas viram giros sinuosos.
+    const folds =
+      Math.sin(9 * x + 3 * Math.sin(6 * y)) * Math.sin(8 * z + 2.5 * Math.sin(7 * x)) +
+      0.6 * Math.sin(13 * y + 4 * Math.sin(5 * z));
+    v.multiplyScalar(1 + 0.06 * folds);
+    // Formato: mais comprido de frente para trás, lado de dentro reto.
+    v.x *= 0.6;
+    v.y *= 0.78;
+    v.z *= 1.08;
+    if (v.x * side < 0) v.x *= 0.3;
+    // Lobo temporal um pouco mais baixo na frente.
+    if (v.y < 0) v.y *= 1 - 0.15 * Math.max(0, v.z);
+    pos.setXYZ(i, v.x + side * 0.56, v.y, v.z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+function brain(): THREE.BufferGeometry {
+  const cerebellum = new THREE.SphereGeometry(0.42, 64, 40);
+  const cpos = cerebellum.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < cpos.count; i++) {
+    const y = cpos.getY(i);
+    const ridge = 1 + 0.06 * Math.sin(y * 70);
+    cpos.setXYZ(i, cpos.getX(i) * 1.6 * ridge, y * 0.75, cpos.getZ(i) * ridge);
+  }
+  cerebellum.computeVertexNormals();
+  cerebellum.translate(0, -0.62, -0.62);
+  const stem = new THREE.CylinderGeometry(0.16, 0.12, 0.7, 24, 1, true);
+  stem.rotateX(0.35);
+  stem.translate(0, -0.95, -0.3);
+  const g = merge([hemisphere(1), hemisphere(-1), cerebellum, stem]);
+  g.rotateY(Math.PI / 2 - 0.55); // vista de três quartos: lado e topo
+  g.rotateX(0.18);
+  return g;
+}
+
+function network(): THREE.BufferGeometry {
+  const rand = mulberry32(11);
+  // Camadas em anéis (entrada, ocultas, saída), como num diagrama de rede.
+  const layers = [
+    { count: 6, radius: 0.75 },
+    { count: 10, radius: 1.05 },
+    { count: 10, radius: 1.05 },
+    { count: 3, radius: 0.45 },
+  ];
+  const nodes: THREE.Vector3[][] = layers.map(({ count, radius }, li) => {
+    const x = (li - (layers.length - 1) / 2) * 1.5;
+    return Array.from({ length: count }, (_, k) => {
+      const a = (k / count) * Math.PI * 2 + li * 0.3;
+      return new THREE.Vector3(x, Math.cos(a) * radius, Math.sin(a) * radius);
+    });
+  });
+  const parts: THREE.BufferGeometry[] = [];
+  for (const layer of nodes) {
+    for (const p of layer) parts.push(new THREE.IcosahedronGeometry(0.12, 3).translate(p.x, p.y, p.z));
+  }
+  for (let li = 0; li < nodes.length - 1; li++) {
+    for (const a of nodes[li]) {
+      for (const b of nodes[li + 1]) {
+        if (rand() < 0.7) parts.push(beam(a, b, 0.007, 5));
+      }
+    }
+  }
+  const g = merge(parts);
+  g.rotateY(-0.5); // levemente de lado, para as camadas se separarem
+  return g;
+}
+
+function chip(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(new THREE.BoxGeometry(1.8, 0.14, 1.8));
+  // Núcleo e a grade de unidades de processamento em cima.
+  parts.push(new THREE.BoxGeometry(0.95, 0.06, 0.95).translate(0, 0.1, 0));
+  for (let a = 0; a < 4; a++) {
+    for (let b = 0; b < 4; b++) {
+      parts.push(new THREE.BoxGeometry(0.17, 0.04, 0.17).translate(-0.33 + a * 0.22, 0.15, -0.33 + b * 0.22));
+    }
+  }
+  // Pinos em L nos quatro lados.
+  const pins = 10;
+  for (let side = 0; side < 4; side++) {
+    for (let i = 0; i < pins; i++) {
+      const t = -0.72 + (i / (pins - 1)) * 1.44;
+      const out = new THREE.BoxGeometry(0.07, 0.03, 0.28).translate(t, 0, 1.04);
+      const down = new THREE.BoxGeometry(0.07, 0.22, 0.03).translate(t, -0.1, 1.17);
+      for (const g of [out, down]) parts.push(g.rotateY((side * Math.PI) / 2));
+    }
+  }
+  // Trilhas saindo do núcleo até a borda, com uma dobra a 45°.
+  const rand = mulberry32(5);
+  for (let i = 0; i < 16; i++) {
+    const side = i % 4;
+    const t = -0.4 + rand() * 0.8;
+    const a = new THREE.Vector3(t, 0.075, 0.5);
+    const mid = new THREE.Vector3(t + (rand() - 0.5) * 0.3, 0.075, 0.68);
+    const end = new THREE.Vector3(mid.x, 0.075, 0.86);
+    const rot = (side * Math.PI) / 2;
+    for (const [p, q] of [[a, mid], [mid, end]] as const) {
+      parts.push(beam(p.clone().applyAxisAngle(Y_AXIS, rot), q.clone().applyAxisAngle(Y_AXIS, rot), 0.012, 5));
+    }
+  }
+  const g = merge(parts);
+  g.rotateX(0.95); // inclinado para a câmera ver o topo
+  return g;
+}
+
+function eye(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(new THREE.TorusGeometry(1.5, 0.05, 12, 200));
+  // Anel segmentado, como a íris mecânica de uma lente.
+  for (let i = 0; i < 10; i++) {
+    const arc = new THREE.TorusGeometry(1.18, 0.07, 10, 40, ((Math.PI * 2) / 10) * 0.72);
+    parts.push(arc.rotateZ((i * Math.PI * 2) / 10));
+  }
+  // Íris em disco, raios e pupila saltada.
+  const iris = new THREE.CylinderGeometry(0.85, 0.85, 0.05, 96, 1);
+  parts.push(iris.rotateX(Math.PI / 2));
+  for (let i = 0; i < 36; i++) {
+    const a = (i / 36) * Math.PI * 2;
+    const p = new THREE.Vector3(Math.cos(a) * 0.42, Math.sin(a) * 0.42, 0.04);
+    const q = new THREE.Vector3(Math.cos(a) * 0.82, Math.sin(a) * 0.82, 0.04);
+    parts.push(beam(p, q, 0.012, 5));
+  }
+  const pupil = new THREE.SphereGeometry(0.34, 48, 32);
+  pupil.scale(1, 1, 0.55).translate(0, 0, 0.06);
+  parts.push(pupil);
+  return merge(parts);
+}
+
+function letters(): THREE.BufferGeometry {
+  // "IA" desenhado à mão: barra e um A com a abertura do meio.
+  const i = new THREE.Shape([
+    new THREE.Vector2(0, 0),
+    new THREE.Vector2(0.21, 0),
+    new THREE.Vector2(0.21, 1),
+    new THREE.Vector2(0, 1),
+  ]);
+  const a = new THREE.Shape([
+    new THREE.Vector2(0.35, 0),
+    new THREE.Vector2(0.57, 0),
+    new THREE.Vector2(0.64, 0.2),
+    new THREE.Vector2(1.03, 0.2),
+    new THREE.Vector2(1.1, 0),
+    new THREE.Vector2(1.32, 0),
+    new THREE.Vector2(0.95, 1),
+    new THREE.Vector2(0.72, 1),
+  ]);
+  a.holes.push(
+    new THREE.Path([
+      new THREE.Vector2(0.7, 0.37),
+      new THREE.Vector2(0.835, 0.8),
+      new THREE.Vector2(0.97, 0.37),
+    ]),
+  );
+  const g = new THREE.ExtrudeGeometry([i, a], {
+    depth: 0.22,
+    bevelEnabled: true,
+    bevelThickness: 0.03,
+    bevelSize: 0.02,
+    bevelSegments: 3,
+  });
+  g.center();
+  return merge([g]);
+}
 
 /** Formas geradas no código, para não depender de nenhum arquivo. */
 export function buildShape(id: ShapeId): THREE.BufferGeometry {
   switch (id) {
-    case 'knot':
-      return new THREE.TorusKnotGeometry(1, 0.34, 420, 48, 2, 3);
-    case 'crystal': {
-      // Cristal central com fragmentos menores orbitando, faces planas.
-      const rand = mulberry32(3);
-      const parts: THREE.BufferGeometry[] = [];
-      const core = new THREE.OctahedronGeometry(1, 0);
-      core.scale(0.8, 1.45, 0.8);
-      parts.push(core);
-      for (let i = 0; i < 9; i++) {
-        const shard = new THREE.OctahedronGeometry(0.12 + rand() * 0.18, 0);
-        shard.scale(1, 1.6, 1);
-        shard.rotateZ(rand() * Math.PI);
-        const a = (i / 9) * Math.PI * 2;
-        const r = 1.35 + rand() * 0.35;
-        shard.translate(Math.cos(a) * r, (rand() - 0.5) * 1.6, Math.sin(a) * r);
-        parts.push(shard);
-      }
-      const merged = mergeGeometries(parts.map(flat), false);
-      merged.computeVertexNormals();
-      return merged;
-    }
-    case 'ring': {
-      // Três anéis entrelaçados em planos diferentes, como um giroscópio.
-      const parts = [0, 1, 2].map((i) => {
-        const t = new THREE.TorusGeometry(1.25 - i * 0.22, 0.09, 24, 220);
-        t.rotateX((i * Math.PI) / 3);
-        t.rotateY((i * Math.PI) / 4);
-        return flat(t);
-      });
-      const sphere = flat(new THREE.IcosahedronGeometry(0.42, 4));
-      // Mantém as normais suaves de cada peça.
-      return mergeGeometries([...parts, sphere], false);
-    }
+    case 'brain':
+      return brain();
+    case 'network':
+      return network();
+    case 'chip':
+      return chip();
+    case 'eye':
+      return eye();
+    case 'letters':
+      return letters();
   }
+}
+
+const cache = new Map<ShapeId, SampledModel>();
+
+/** Amostra a forma uma vez só; as próximas trocas reaproveitam. */
+export function sampledShape(id: ShapeId): SampledModel {
+  let model = cache.get(id);
+  if (!model) {
+    const geometry = buildShape(id);
+    model = sampleGeometry(geometry);
+    geometry.dispose();
+    cache.set(id, model);
+  }
+  return model;
 }

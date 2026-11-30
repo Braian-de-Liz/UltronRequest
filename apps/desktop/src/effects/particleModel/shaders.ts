@@ -13,6 +13,12 @@ export const VELOCITY_SHADER = /* glsl */ `
   uniform float uStrength;
   uniform float uActive;
   uniform float uDelta;
+  uniform float uKick;
+
+  vec3 hash3(vec2 p) {
+    vec3 q = vec3(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)), dot(p, vec2(419.2, 371.9)));
+    return fract(sin(q) * 43758.5453) * 2.0 - 1.0;
+  }
 
   void main() {
     vec2 uv = gl_FragCoord.xy / resolution.xy;
@@ -35,6 +41,13 @@ export const VELOCITY_SHADER = /* glsl */ `
     vec3 dir = d > 1e-4 ? away / d : vec3(0.0, 1.0, 0.0);
     vec3 swirl = cross(uRayDir, dir);
     acc += (dir + swirl * 0.4 + uRayDir * 0.3) * influence * uStrength * mix(0.6, 1.4, seed);
+
+    // Troca de forma: um sopro para fora e em direções aleatórias, para a
+    // nuvem se desfazer antes de se juntar na forma nova.
+    if (uKick > 0.0) {
+      vec3 outward = length(pos) > 1e-4 ? normalize(pos) : vec3(0.0);
+      vel += (outward * 0.6 + hash3(uv)) * uKick * mix(0.5, 1.5, seed);
+    }
 
     vel += acc * uDelta;
     // Um pouco abaixo do amortecimento crítico: volta suave, quase sem quicar.
@@ -61,6 +74,7 @@ export const POINTS_VERTEX = /* glsl */ `
   uniform sampler2D tTarget;
   uniform float uSize;
   uniform float uScale;
+  uniform float uCalm;
   attribute vec2 reference;
   attribute vec3 aNormal;
   varying float vDisp;
@@ -69,7 +83,9 @@ export const POINTS_VERTEX = /* glsl */ `
   void main() {
     vec3 pos = texture2D(tPosition, reference).xyz;
     vec4 target = texture2D(tTarget, reference);
-    vDisp = clamp(length(pos - target.xyz) * 2.2, 0.0, 1.0);
+    // Durante a troca de forma a nuvem toda está fora do lugar; ali o
+    // vermelho fica guardado para o cursor.
+    vDisp = clamp(length(pos - target.xyz) * 2.2, 0.0, 1.0) * (1.0 - uCalm);
 
     vec3 n = normalize(normalMatrix * aNormal);
     vec3 light = normalize(vec3(0.45, 0.75, 0.55));

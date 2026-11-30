@@ -7,9 +7,9 @@ import {
   PARTICLE_COUNT,
   SHAPES,
   SIM_SIZE,
-  buildShape,
   geometryFromObject,
   sampleGeometry,
+  sampledShape,
   type SampledModel,
   type ShapeId,
 } from '../effects/particleModel/sampling';
@@ -31,15 +31,25 @@ function canCreateWebGL2(): boolean {
 
 /** Controle que a cena expõe para a interface trocar o modelo. */
 interface SceneHandle {
-  setModel: (model: SampledModel) => void;
+  /** `kick` sopra as partículas antes de irem para a forma nova. */
+  setModel: (model: SampledModel, kick?: boolean) => void;
 }
+
+/** Tempo em cada forma quando a troca automática está ligada. */
+const CYCLE_MS = 7000;
+
+const idle = (fn: () => void) => {
+  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(fn);
+  else window.setTimeout(fn, 200);
+};
 
 const COUNT_LABEL = PARTICLE_COUNT.toLocaleString('pt-BR');
 
 export function ParticleModel() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<SceneHandle | null>(null);
-  const [shape, setShape] = useState<ShapeId | 'file'>('knot');
+  const [shape, setShape] = useState<ShapeId | 'file'>(SHAPES[0].id);
+  const [auto, setAuto] = useState(true);
   const [fileName, setFileName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [supported] = useState(canCreateWebGL2);
@@ -101,6 +111,7 @@ export function ParticleModel() {
     velUniforms.uStrength = { value: 45 };
     velUniforms.uActive = { value: 0 };
     velUniforms.uDelta = { value: 0 };
+    velUniforms.uKick = { value: 0 };
     posVar.material.uniforms.uDelta = { value: 0 };
 
     const initError = gpu.init();
@@ -131,6 +142,7 @@ export function ParticleModel() {
         tPosition: { value: null },
         tTarget: { value: targetTexture },
         uSize: { value: 0.0115 },
+        uCalm: { value: 1 }, // a entrada também não pinta de vermelho
         uScale: { value: 1 },
         uBase: { value: new THREE.Color(0xf1e9e6) },
         uHot: { value: new THREE.Color(0xf2555a) },
@@ -147,14 +159,18 @@ export function ParticleModel() {
     setScale(initial.height);
 
     handleRef.current = {
-      setModel: ({ targets, normals }) => {
+      setModel: ({ targets, normals }, kick = false) => {
+        if (kick) {
+          velUniforms.uKick.value = 1.6;
+          material.uniforms.uCalm.value = 1;
+        }
         (targetTexture.image.data as Float32Array).set(targets);
         targetTexture.needsUpdate = true;
         normalAttr.array.set(normals);
         normalAttr.needsUpdate = true;
       },
     };
-    handleRef.current.setModel(sampleGeometry(buildShape('knot')));
+    handleRef.current.setModel(sampledShape(SHAPES[0].id));
 
     // ── Cursor ────────────────────────────────────────────────────────
     const ndc = new THREE.Vector2();
@@ -198,7 +214,9 @@ export function ParticleModel() {
       // Giro lento + inclinação seguindo o cursor.
       tilt.x += ((pointerInside ? ndc.y * 0.25 : 0) - tilt.x) * 0.03;
       tilt.y += ((pointerInside ? ndc.x * 0.35 : 0) - tilt.y) * 0.03;
-      points.rotation.set(-tilt.x + Math.sin(t * 0.2) * 0.08, t * 0.12 + tilt.y, 0);
+      // Balanço em vez de giro completo: as formas ficam sempre de frente.
+      points.rotation.set(-tilt.x + Math.sin(t * 0.2) * 0.08, Math.sin(t * 0.25) * 0.6 + tilt.y, 0);
+      material.uniforms.uCalm.value = Math.max(0, material.uniforms.uCalm.value - dt * 0.45);
       points.updateMatrixWorld();
 
       // Raio do cursor no espaço do modelo.
@@ -214,6 +232,7 @@ export function ParticleModel() {
       posVar.material.uniforms.uDelta.value = dt;
 
       gpu.compute();
+      velUniforms.uKick.value = 0; // o sopro dura um passo só
       material.uniforms.tPosition.value = gpu.getCurrentRenderTarget(posVar).texture;
       renderer.render(scene, camera);
     };
@@ -239,8 +258,19 @@ export function ParticleModel() {
     setShape(id);
     setFileName(null);
     setError(null);
-    handleRef.current?.setModel(sampleGeometry(buildShape(id)));
+    handleRef.current?.setModel(sampledShape(id), true);
   };
+
+  // Troca automática: depois de cada forma, prepara a próxima em segundo
+  // plano para a transição não engasgar. Escolher uma forma reinicia a conta.
+  useEffect(() => {
+    if (!supported || !auto || shape === 'file') return;
+    const index = SHAPES.findIndex((s) => s.id === shape);
+    const next = SHAPES[(index + 1) % SHAPES.length].id;
+    idle(() => sampledShape(next));
+    const timer = window.setTimeout(() => pickShape(next), CYCLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [supported, auto, shape]);
 
   const loadFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -250,7 +280,7 @@ export function ParticleModel() {
       const gltf = await new GLTFLoader().parseAsync(await file.arrayBuffer(), '');
       const geometry = geometryFromObject(gltf.scene);
       if (!geometry) throw new Error('o arquivo não tem malhas');
-      handleRef.current?.setModel(sampleGeometry(geometry));
+      handleRef.current?.setModel(sampleGeometry(geometry), true);
       geometry.dispose();
       setShape('file');
       setFileName(file.name);
@@ -268,6 +298,7 @@ export function ParticleModel() {
         <div>
           <h2>Modelo de partículas</h2>
           <p className="particle-sub">{COUNT_LABEL} pontos simulados na GPU</p>
+          {supported && <p className="particle-sub">Passe o cursor sobre o modelo para espalhar as partículas</p>}
         </div>
       </header>
 
@@ -284,6 +315,15 @@ export function ParticleModel() {
               {s.label}
             </button>
           ))}
+          <button
+            type="button"
+            className="chip chip--toggle"
+            aria-pressed={auto}
+            onClick={() => setAuto((on) => !on)}
+            title={auto ? 'Parar a troca automática' : 'Voltar a trocar de forma sozinho'}
+          >
+            {auto ? 'Pausar' : 'Alternar sozinho'}
+          </button>
           <label className={`chip chip--file ${shape === 'file' ? 'chip--active' : ''}`}>
             {fileName ?? 'Abrir .glb'}
             <input type="file" accept=".glb,model/gltf-binary" onChange={loadFile} />
@@ -301,7 +341,6 @@ export function ParticleModel() {
           {error}
         </p>
       )}
-      {supported && <p className="graph-hint">Passe o cursor sobre o modelo para espalhar as partículas</p>}
     </section>
   );
 }
