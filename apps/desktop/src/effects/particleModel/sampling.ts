@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
+/** Tom das peças sem tom próprio (e de modelos .glb). */
+export const DEFAULT_TONE = 0.6;
+
 /** Lado da textura de simulação: 320² = 102.400 partículas. */
 export const SIM_SIZE = 320;
 export const PARTICLE_COUNT = SIM_SIZE * SIM_SIZE;
@@ -14,6 +17,8 @@ export interface SampledModel {
   targets: Float32Array;
   /** Normal da superfície em cada ponto, para iluminar a nuvem. */
   normals: Float32Array;
+  /** Tom de cada ponto, de 0 (quase preto) a 1 (vermelho de destaque). */
+  tones: Float32Array;
   /**
    * Forma viva: `targets` não guarda posições, e sim parâmetros (peça,
    * ângulo, deslocamento, semente) que o shader transforma em posição a cada
@@ -50,13 +55,17 @@ export function sampleGeometry(
   sampler.build();
   const targets = new Float32Array(count * 4);
   const normals = new Float32Array(count * 3);
+  const tones = new Float32Array(count).fill(DEFAULT_TONE);
+  const hasTone = Boolean(geometry.getAttribute('color'));
   const p = new THREE.Vector3();
   const n = new THREE.Vector3();
+  const c = new THREE.Color();
   const min = new THREE.Vector3(Infinity, Infinity, Infinity);
   const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
 
   for (let i = 0; i < count; i++) {
-    sampler.sample(p, n);
+    sampler.sample(p, n, c);
+    if (hasTone) tones[i] = c.r;
     targets[i * 4] = p.x;
     targets[i * 4 + 1] = p.y;
     targets[i * 4 + 2] = p.z;
@@ -82,7 +91,7 @@ export function sampleGeometry(
     targets[i * 4 + 1] = (targets[i * 4 + 1] - center.y) * scale;
     targets[i * 4 + 2] = (targets[i * 4 + 2] - center.z) * scale;
   }
-  return { targets, normals };
+  return { targets, normals, tones };
 }
 
 /**
@@ -111,13 +120,21 @@ export function geometryFromObject(root: THREE.Object3D): THREE.BufferGeometry |
 /** `toNonIndexed` avisa no console se a geometria já não tem índice. */
 const flat = (g: THREE.BufferGeometry) => (g.index ? g.toNonIndexed() : g);
 
-/** Deixa só posição e normal, para todas as peças poderem ser unidas. */
+/** Pinta a peça inteira com um tom (vai no canal de cor e é amostrado junto). */
+function tone<T extends THREE.BufferGeometry>(g: T, t: number): T {
+  const count = g.getAttribute('position').count;
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(count * 3).fill(t), 3));
+  return g;
+}
+
+/** Deixa só posição, normal e tom, para todas as peças poderem ser unidas. */
 function clean(g: THREE.BufferGeometry): THREE.BufferGeometry {
   const f = flat(g);
   for (const name of Object.keys(f.attributes)) {
-    if (name !== 'position' && name !== 'normal') f.deleteAttribute(name);
+    if (name !== 'position' && name !== 'normal' && name !== 'color') f.deleteAttribute(name);
   }
   if (!f.getAttribute('normal')) f.computeVertexNormals();
+  if (!f.getAttribute('color')) tone(f, DEFAULT_TONE);
   return f;
 }
 
@@ -136,48 +153,69 @@ function beam(a: THREE.Vector3, b: THREE.Vector3, radius: number, sides = 6): TH
   return g;
 }
 
-export type ShapeId = 'core' | 'network' | 'circuit' | 'neurons' | 'chip' | 'eye';
+export type ShapeId = 'core' | 'transformer' | 'circuit' | 'neurons' | 'chip' | 'eye';
 export type MeshShapeId = Exclude<ShapeId, 'core'>;
 
 /** Ordem em que o modelo alterna sozinho. */
 export const SHAPES: Array<{ id: ShapeId; label: string }> = [
   { id: 'core', label: 'Núcleo' },
-  { id: 'network', label: 'Rede neural' },
+  { id: 'transformer', label: 'Transformer' },
   { id: 'circuit', label: 'Circuito' },
   { id: 'neurons', label: 'Neurônios' },
   { id: 'chip', label: 'Chip' },
   { id: 'eye', label: 'Olho' },
 ];
 
-function network(): THREE.BufferGeometry {
-  const rand = mulberry32(11);
-  // Camadas em anéis (entrada, ocultas, saída), como num diagrama de rede.
-  const layers = [
-    { count: 6, radius: 0.75 },
-    { count: 10, radius: 1.05 },
-    { count: 10, radius: 1.05 },
-    { count: 3, radius: 0.45 },
-  ];
-  const nodes: THREE.Vector3[][] = layers.map(({ count, radius }, li) => {
-    const x = (li - (layers.length - 1) / 2) * 1.5;
-    return Array.from({ length: count }, (_, k) => {
-      const a = (k / count) * Math.PI * 2 + li * 0.3;
-      return new THREE.Vector3(x, Math.cos(a) * radius, Math.sin(a) * radius);
-    });
-  });
+/**
+ * Transformer: filas de tokens empilhadas em camadas. Entre uma camada e a
+ * próxima, a autoatenção liga cada token a todos os da camada de baixo, em
+ * três cabeças (planos em profundidade); a espessura e o brilho de cada
+ * ligação são o peso da atenção. O fluxo residual sobe reto por cada coluna,
+ * e cada camada se apoia numa placa de normalização.
+ */
+function transformer(): THREE.BufferGeometry {
+  const rand = mulberry32(13);
+  const tokens = 6;
+  const layers = 4;
+  const heads = [-0.38, 0, 0.38];
+  const pos = (i: number, l: number) =>
+    new THREE.Vector3((i - (tokens - 1) / 2) * 0.46, (l - (layers - 1) / 2) * 0.95, 0);
   const parts: THREE.BufferGeometry[] = [];
-  for (const layer of nodes) {
-    for (const p of layer) parts.push(new THREE.IcosahedronGeometry(0.12, 3).translate(p.x, p.y, p.z));
+
+  for (let l = 0; l < layers; l++) {
+    // Placa de normalização da camada.
+    const y = pos(0, l).y;
+    parts.push(tone(new THREE.BoxGeometry(2.75, 0.025, 0.95).translate(0, y - 0.14, 0), 0.12));
+    for (let i = 0; i < tokens; i++) {
+      const p = pos(i, l);
+      const cube = new THREE.BoxGeometry(0.2, 0.2, 0.2).translate(p.x, p.y, p.z);
+      parts.push(tone(cube, l === 0 ? 0.7 : l === layers - 1 ? 1 : 0.85));
+      // Residual: sobe direto para o mesmo token na camada de cima.
+      if (l < layers - 1) parts.push(tone(beam(p, pos(i, l + 1), 0.022, 8), 0.15));
+    }
   }
-  for (let li = 0; li < nodes.length - 1; li++) {
-    for (const a of nodes[li]) {
-      for (const b of nodes[li + 1]) {
-        if (rand() < 0.7) parts.push(beam(a, b, 0.007, 5));
+
+  for (let l = 0; l < layers - 1; l++) {
+    for (let j = 0; j < tokens; j++) {
+      for (let i = 0; i < tokens; i++) {
+        for (const z of heads) {
+          const w = rand();
+          if (w < 0.5) continue;
+          const weight = (w - 0.5) / 0.5;
+          const a = pos(i, l);
+          const b = pos(j, l + 1);
+          const mid = a.clone().lerp(b, 0.5);
+          mid.z = z;
+          const curve = new THREE.QuadraticBezierCurve3(a, mid, b);
+          const t = new THREE.TubeGeometry(curve, 14, 0.004 + 0.009 * weight, 4, false);
+          parts.push(tone(t, 0.3 + 0.65 * weight));
+        }
       }
     }
   }
   const g = merge(parts);
-  g.rotateY(-0.5); // levemente de lado, para as camadas se separarem
+  g.rotateY(-0.5);
+  g.rotateX(0.18);
   return g;
 }
 
@@ -189,15 +227,15 @@ function circuit(): THREE.BufferGeometry {
   const rand = mulberry32(17);
   const parts: THREE.BufferGeometry[] = [];
   const W = 0.024; // largura da trilha
-  const trace = (a: THREE.Vector3, b: THREE.Vector3) => parts.push(beam(a, b, W, 4));
+  const trace = (a: THREE.Vector3, b: THREE.Vector3, t = 0.85) => parts.push(tone(beam(a, b, W, 4), t));
   const via = (p: THREE.Vector3) => {
-    parts.push(new THREE.TorusGeometry(0.055, 0.02, 8, 24).translate(p.x, p.y, p.z));
-    parts.push(new THREE.CylinderGeometry(0.03, 0.03, 0.05, 16).rotateX(Math.PI / 2).translate(p.x, p.y, p.z));
+    parts.push(tone(new THREE.TorusGeometry(0.055, 0.02, 8, 24).translate(p.x, p.y, p.z), 1));
+    parts.push(tone(new THREE.CylinderGeometry(0.03, 0.03, 0.05, 16).rotateX(Math.PI / 2).translate(p.x, p.y, p.z), 0.2));
   };
 
   // Processador no centro, com a borda de contatos.
-  parts.push(new THREE.BoxGeometry(0.7, 0.7, 0.08));
-  parts.push(new THREE.BoxGeometry(0.42, 0.42, 0.04).translate(0, 0, 0.06));
+  parts.push(tone(new THREE.BoxGeometry(0.7, 0.7, 0.08), 0.06));
+  parts.push(tone(new THREE.BoxGeometry(0.42, 0.42, 0.04).translate(0, 0, 0.06), 0.9));
 
   const dirs = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => {
     const a = (k * Math.PI) / 4;
@@ -234,8 +272,8 @@ function circuit(): THREE.BufferGeometry {
   // Barramentos paralelos atravessando a placa, ao fundo.
   for (let k = 0; k < 6; k++) {
     const y = -1.3 + k * 0.09;
-    trace(new THREE.Vector3(-1.5, y, -0.02), new THREE.Vector3(-0.5, y, -0.02));
-    trace(new THREE.Vector3(0.5, -y, -0.02), new THREE.Vector3(1.5, -y, -0.02));
+    trace(new THREE.Vector3(-1.5, y, -0.02), new THREE.Vector3(-0.5, y, -0.02), 0.3);
+    trace(new THREE.Vector3(0.5, -y, -0.02), new THREE.Vector3(1.5, -y, -0.02), 0.3);
   }
   return merge(parts);
 }
@@ -254,22 +292,22 @@ function neurons(): THREE.BufferGeometry {
   }
   const jitter = (scale: number) =>
     new THREE.Vector3(rand() - 0.5, rand() - 0.5, rand() - 0.5).multiplyScalar(scale);
-  const tube = (points: THREE.Vector3[], radius: number) =>
-    parts.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 24, radius, 5, false));
+  const tube = (points: THREE.Vector3[], radius: number, t: number) =>
+    parts.push(tone(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 24, radius, 5, false), t));
 
   for (const p of somas) {
     // Corpo celular levemente irregular.
     const soma = new THREE.IcosahedronGeometry(0.13, 3);
     soma.scale(1 + rand() * 0.3, 1 + rand() * 0.3, 1 + rand() * 0.3);
-    parts.push(soma.translate(p.x, p.y, p.z));
+    parts.push(tone(soma.translate(p.x, p.y, p.z), 1));
     // Dendritos curtos com um galho cada.
     for (let k = 0; k < 4; k++) {
       const dir = jitter(2).normalize();
       const mid = p.clone().addScaledVector(dir, 0.22).add(jitter(0.08));
       const tip = p.clone().addScaledVector(dir, 0.42).add(jitter(0.12));
-      tube([p, mid, tip], 0.012);
+      tube([p, mid, tip], 0.012, 0.5);
       const twig = mid.clone().add(jitter(0.3));
-      tube([mid, mid.clone().lerp(twig, 0.5).add(jitter(0.05)), twig], 0.008);
+      tube([mid, mid.clone().lerp(twig, 0.5).add(jitter(0.05)), twig], 0.008, 0.35);
     }
   }
   // Axônios: cada neurônio liga aos dois vizinhos mais próximos.
@@ -287,8 +325,8 @@ function neurons(): THREE.BufferGeometry {
       const q = somas[j];
       const bend = p.clone().lerp(q, 0.5).add(jitter(0.5));
       const end = q.clone().lerp(bend, 0.18); // para antes do corpo do vizinho
-      tube([p, p.clone().lerp(bend, 0.5).add(jitter(0.1)), bend, end], 0.016);
-      parts.push(new THREE.IcosahedronGeometry(0.045, 2).translate(end.x, end.y, end.z));
+      tube([p, p.clone().lerp(bend, 0.5).add(jitter(0.1)), bend, end], 0.016, 0.7);
+      parts.push(tone(new THREE.IcosahedronGeometry(0.045, 2).translate(end.x, end.y, end.z), 1));
     }
   });
   return merge(parts);
@@ -296,12 +334,12 @@ function neurons(): THREE.BufferGeometry {
 
 function chip(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  parts.push(new THREE.BoxGeometry(1.8, 0.14, 1.8));
+  parts.push(tone(new THREE.BoxGeometry(1.8, 0.14, 1.8), 0.06));
   // Núcleo e a grade de unidades de processamento em cima.
-  parts.push(new THREE.BoxGeometry(0.95, 0.06, 0.95).translate(0, 0.1, 0));
+  parts.push(tone(new THREE.BoxGeometry(0.95, 0.06, 0.95).translate(0, 0.1, 0), 0.22));
   for (let a = 0; a < 4; a++) {
     for (let b = 0; b < 4; b++) {
-      parts.push(new THREE.BoxGeometry(0.17, 0.04, 0.17).translate(-0.33 + a * 0.22, 0.15, -0.33 + b * 0.22));
+      parts.push(tone(new THREE.BoxGeometry(0.17, 0.04, 0.17).translate(-0.33 + a * 0.22, 0.15, -0.33 + b * 0.22), 0.95));
     }
   }
   // Pinos em L nos quatro lados.
@@ -311,7 +349,7 @@ function chip(): THREE.BufferGeometry {
       const t = -0.72 + (i / (pins - 1)) * 1.44;
       const out = new THREE.BoxGeometry(0.07, 0.03, 0.28).translate(t, 0, 1.04);
       const down = new THREE.BoxGeometry(0.07, 0.22, 0.03).translate(t, -0.1, 1.17);
-      for (const g of [out, down]) parts.push(g.rotateY((side * Math.PI) / 2));
+      for (const g of [out, down]) parts.push(tone(g.rotateY((side * Math.PI) / 2), 0.55));
     }
   }
   // Trilhas saindo do núcleo até a borda, com uma dobra a 45°.
@@ -324,7 +362,7 @@ function chip(): THREE.BufferGeometry {
     const end = new THREE.Vector3(mid.x, 0.075, 0.86);
     const rot = (side * Math.PI) / 2;
     for (const [p, q] of [[a, mid], [mid, end]] as const) {
-      parts.push(beam(p.clone().applyAxisAngle(Y_AXIS, rot), q.clone().applyAxisAngle(Y_AXIS, rot), 0.012, 5));
+      parts.push(tone(beam(p.clone().applyAxisAngle(Y_AXIS, rot), q.clone().applyAxisAngle(Y_AXIS, rot), 0.012, 5), 1));
     }
   }
   const g = merge(parts);
@@ -334,24 +372,24 @@ function chip(): THREE.BufferGeometry {
 
 function eye(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  parts.push(new THREE.TorusGeometry(1.5, 0.05, 12, 200));
+  parts.push(tone(new THREE.TorusGeometry(1.5, 0.05, 12, 200), 0.18));
   // Anel segmentado, como a íris mecânica de uma lente.
   for (let i = 0; i < 10; i++) {
     const arc = new THREE.TorusGeometry(1.18, 0.07, 10, 40, ((Math.PI * 2) / 10) * 0.72);
-    parts.push(arc.rotateZ((i * Math.PI * 2) / 10));
+    parts.push(tone(arc.rotateZ((i * Math.PI * 2) / 10), 0.85));
   }
   // Íris em disco, raios e pupila saltada.
   const iris = new THREE.CylinderGeometry(0.85, 0.85, 0.05, 96, 1);
-  parts.push(iris.rotateX(Math.PI / 2));
+  parts.push(tone(iris.rotateX(Math.PI / 2), 0.1));
   for (let i = 0; i < 36; i++) {
     const a = (i / 36) * Math.PI * 2;
     const p = new THREE.Vector3(Math.cos(a) * 0.42, Math.sin(a) * 0.42, 0.04);
     const q = new THREE.Vector3(Math.cos(a) * 0.82, Math.sin(a) * 0.82, 0.04);
-    parts.push(beam(p, q, 0.012, 5));
+    parts.push(tone(beam(p, q, 0.012, 5), 1));
   }
   const pupil = new THREE.SphereGeometry(0.34, 48, 32);
   pupil.scale(1, 1, 0.55).translate(0, 0, 0.06);
-  parts.push(pupil);
+  parts.push(tone(pupil, 0.45));
   return merge(parts);
 }
 
@@ -362,8 +400,8 @@ export function buildShape(id: MeshShapeId): THREE.BufferGeometry {
       return circuit();
     case 'neurons':
       return neurons();
-    case 'network':
-      return network();
+    case 'transformer':
+      return transformer();
     case 'chip':
       return chip();
     case 'eye':
@@ -437,5 +475,5 @@ export function coreParams(count = PARTICLE_COUNT, random: () => number = mulber
     targets[i * 4 + 2] = b;
     targets[i * 4 + 3] = random();
   }
-  return { targets, normals: new Float32Array(count * 3), procedural: true };
+  return { targets, normals: new Float32Array(count * 3), tones: new Float32Array(count), procedural: true };
 }

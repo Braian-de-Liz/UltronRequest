@@ -177,9 +177,11 @@ export const POINTS_VERTEX = /* glsl */ `
   uniform float uProcedural;
   uniform float uCoreMix;
   uniform vec3 uBase;
+  uniform vec3 uShadow;
   uniform vec3 uHot;
   attribute vec2 reference;
   attribute vec3 aNormal;
+  attribute float aTone;
   varying vec3 vColor;
 
   ${CORE_GLSL}
@@ -207,7 +209,6 @@ export const POINTS_VERTEX = /* glsl */ `
     // Luz difusa + contorno, para a forma ler em 3D mesmo sendo pontos.
     float diffuse = max(dot(n, light), 0.0);
     float rim = pow(1.0 - abs(n.z), 2.0);
-    float lit = 0.22 + 0.7 * diffuse + 0.35 * rim;
 
     // Cores do núcleo: as mesmas do NeuralCoreScene em repouso.
     vec3 core = kind < 0.5 ? vec3(1.0, 0.26, 0.26)
@@ -217,9 +218,15 @@ export const POINTS_VERTEX = /* glsl */ `
       : vec3(1.0, 0.3, 0.3) * 0.5;
     core *= kind < 2.5 ? 0.8 + 0.35 * diffuse : 1.0;
 
-    vec3 base = mix(uBase * lit, core, uCoreMix);
-    vec3 hot = mix(uHot, vec3(1.0, 0.86, 0.82), uCoreMix);
-    vColor = mix(base, hot, smoothstep(0.08, 0.85, disp));
+    // Formas: paleta da interface. O tom de cada peça vai do quase preto
+    // (estrutura) ao vermelho de destaque, e o contorno acende em vermelho
+    // claro para a forma não sumir no fundo escuro.
+    vec3 body = mix(uShadow, uBase, aTone);
+    vec3 shape = body * (0.35 + 0.9 * diffuse) + uHot * rim * (0.18 + 0.4 * aTone);
+
+    vec3 base = mix(shape, core, uCoreMix);
+    // Deslocadas pelo cursor, as partículas ficam brancas e quentes.
+    vColor = mix(base, vec3(1.0, 0.86, 0.82), smoothstep(0.08, 0.85, disp));
 
     vec4 mv = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mv;

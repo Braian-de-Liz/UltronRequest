@@ -136,6 +136,8 @@ export function ParticleModel() {
     geometry.setAttribute('reference', new THREE.BufferAttribute(reference, 2));
     const normalAttr = new THREE.BufferAttribute(new Float32Array(PARTICLE_COUNT * 3), 3);
     geometry.setAttribute('aNormal', normalAttr);
+    const toneAttr = new THREE.BufferAttribute(new Float32Array(PARTICLE_COUNT), 1);
+    geometry.setAttribute('aTone', toneAttr);
 
     const material = new THREE.ShaderMaterial({
       vertexShader: POINTS_VERTEX,
@@ -149,8 +151,10 @@ export function ParticleModel() {
         uProcedural: { value: 0 },
         uCoreMix: { value: 0 },
         uScale: { value: 1 },
-        uBase: { value: new THREE.Color(0xf1e9e6) },
-        uHot: { value: new THREE.Color(0xf2555a) },
+        // Cores da interface (hud.css): --accent-strong, quase preto, contorno.
+        uBase: { value: new THREE.Color(0xf2555a) },
+        uShadow: { value: new THREE.Color(0x1d1212) },
+        uHot: { value: new THREE.Color(0xff8a8a) },
       },
     });
     const points = new THREE.Points(geometry, material);
@@ -164,7 +168,9 @@ export function ParticleModel() {
     setScale(initial.height);
 
     handleRef.current = {
-      setModel: ({ targets, normals, procedural = false }, kick = false) => {
+      setModel: ({ targets, normals, tones, procedural = false }, kick = false) => {
+        toneAttr.array.set(tones);
+        toneAttr.needsUpdate = true;
         velUniforms.uProcedural.value = procedural ? 1 : 0;
         material.uniforms.uProcedural.value = procedural ? 1 : 0;
         if (kick) {

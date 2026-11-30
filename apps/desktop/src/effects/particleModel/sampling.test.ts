@@ -81,3 +81,26 @@ describe('coreParams', () => {
     expect(SHAPES[0].id).toBe('core');
   });
 });
+
+describe('tons', () => {
+  it('cada forma mistura peças escuras e vermelhas', () => {
+    for (const s of SHAPES) {
+      if (s.id === 'core') continue;
+      const { tones } = sampleGeometry(buildShape(s.id), 3000);
+      const min = Math.min(...tones);
+      const max = Math.max(...tones);
+      expect(min).toBeGreaterThanOrEqual(0);
+      expect(max).toBeLessThanOrEqual(1);
+      expect(max - min).toBeGreaterThan(0.4);
+    }
+  });
+
+  it('modelos sem tom usam o padrão', () => {
+    const { tones } = sampleGeometry(new THREE.BoxGeometry(), 50);
+    expect(new Set(tones)).toEqual(new Set([Math.fround(0.6)]));
+  });
+
+  it('o transformer é a segunda forma', () => {
+    expect(SHAPES[1]).toEqual({ id: 'transformer', label: 'Transformer' });
+  });
+});
