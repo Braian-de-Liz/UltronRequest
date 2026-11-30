@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "packageManager": "bun@1.4.4",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -31,5 +32,8 @@
     "typescript": "^5.7.3",
     "vite": "^6.2.0",
     "vitest": "^3.0.7"
-  }
+  },
+  "trustedDependencies": [
+    "esbuild"
+  ]
 }

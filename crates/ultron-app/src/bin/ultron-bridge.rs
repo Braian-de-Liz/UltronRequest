@@ -1,5 +1,5 @@
 //! Ponte HTTP de desenvolvimento: a mesma interface do app desktop, rodando
-//! no navegador (`pnpm dev`), falando com o Core de verdade.
+//! no navegador (`bun run dev`), falando com o Core de verdade.
 //!
 //! Uso:
 //! `ultron-bridge [--port 1421] [--data-dir .ultron-dev] [--origin http://localhost:1420]`

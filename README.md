@@ -51,14 +51,19 @@ A interface usa o Core real sempre que há um: no app desktop (Tauri) ou no
 navegador pela ponte de desenvolvimento. Sem nenhum dos dois, ela entra em
 **modo demonstração** e diz isso na tela.
 
+O frontend usa o [Bun](https://bun.sh) como gerenciador de pacotes
+(`bun.lock`); o Vite e o Vitest continuam os mesmos.
+
 ```bash
+bun --cwd apps/desktop install                     # dependências da interface (uma vez)
+
 # App desktop (Linux precisa de libwebkit2gtk-4.1-dev)
 cargo build -p ultron-security --bin ultron-hook   # política do Ultron no Claude Code
-pnpm --dir apps/desktop tauri dev
+bun --cwd apps/desktop run tauri dev
 
 # Ou no navegador, com a ponte HTTP (loopback + token + origem do Vite)
 ULTRON_BRIDGE_TOKEN=$(openssl rand -hex 16) cargo run -p ultron-app --bin ultron-bridge
-pnpm --dir apps/desktop dev
+bun --cwd apps/desktop run dev
 # abra http://localhost:1420/?bridge=http://127.0.0.1:1421&token=<o mesmo token>
 ```
 
@@ -146,9 +151,9 @@ cargo test --workspace              # suíte padrão Rust: determinística e off
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 
-pnpm --dir apps/desktop test        # suíte Vitest da interface 3D
-pnpm --dir apps/desktop build       # build de produção (tsc + Vite)
-pnpm --dir apps/desktop dev         # iniciar a interface futurista em http://localhost:1420
+bun --cwd apps/desktop run test    # suíte Vitest da interface 3D
+bun --cwd apps/desktop run build   # build de produção (tsc + Vite)
+bun --cwd apps/desktop run dev     # iniciar a interface futurista em http://localhost:1420
 ```
 
 Os testes de contrato do Claude Code usam o binário `fake-claude` (crate
