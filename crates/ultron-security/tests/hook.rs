@@ -77,12 +77,18 @@ fn run_hook_raw(base_args: &[&str], extra_args: &[&str], stdin_text: &str) -> Ou
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
+    // Com argumentos inválidos o hook sai antes de ler o stdin: o pipe
+    // fechado não é falha do teste, o código de saída é que importa.
+    match child
         .stdin
         .as_mut()
         .unwrap()
         .write_all(stdin_text.as_bytes())
-        .unwrap();
+    {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(err) => panic!("falha ao escrever no hook: {err}"),
+    }
     drop(child.stdin.take());
     child.wait_with_output().unwrap()
 }

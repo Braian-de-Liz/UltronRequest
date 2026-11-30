@@ -369,3 +369,29 @@ fn voice_profiles_crud_and_remote_upload_requires_explicit_approval() {
         VoiceError::ProfileNotFound(_)
     ));
 }
+
+#[test]
+fn m7_sentence_split_keeps_files_numbers_and_abbreviations_whole() {
+    use ultron_voice::split_sentences;
+    assert_eq!(
+        split_sentences("Pronto: criei notas/plano.md com o plano. Quer revisar?"),
+        vec!["Pronto: criei notas/plano.md com o plano.", "Quer revisar?"]
+    );
+    assert_eq!(
+        split_sentences("Transfira R$ 1.500,00 hoje. Veja em github.com/ultron."),
+        vec!["Transfira R$ 1.500,00 hoje.", "Veja em github.com/ultron."]
+    );
+    assert_eq!(
+        split_sentences("O Dr. Silva chegou. Abra o main.rs agora!"),
+        vec!["O Dr. Silva chegou.", "Abra o main.rs agora!"]
+    );
+    assert_eq!(
+        split_sentences("Espera... Olá!!! Tudo bem?"),
+        vec!["Espera...", "Olá!!!", "Tudo bem?"]
+    );
+    assert_eq!(
+        split_sentences("versão 2.0 lançada"),
+        vec!["versão 2.0 lançada"]
+    );
+    assert!(split_sentences("...").is_empty());
+}

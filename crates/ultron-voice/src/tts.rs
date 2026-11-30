@@ -8,22 +8,52 @@ use crate::error::VoiceError;
 
 pub const FALLBACK_VOICE: &str = "system-fallback";
 
+/// Abreviações que terminam em ponto sem encerrar a frase.
+const ABBREVIATIONS: &[&str] = &[
+    "dr", "dra", "sr", "sra", "srta", "prof", "profa", "ex", "etc", "vs", "obs", "pág", "nº", "av",
+    "jr", "eng", "adv",
+];
+
 /// Divide um texto em sentenças para síntese incremental de baixa latência.
+///
+/// Uma frase só termina em `.`, `!` ou `?` seguidos de espaço (ou do fim do
+/// texto): `plano.md`, `github.com`, `R$ 1.500,00` e `v2.0` não são cortados.
+/// Pontuação repetida (`...`, `!!!`) fica junta e abreviações comuns
+/// (`Dr.`, `Sr.`, `ex.`) não encerram a frase.
 pub fn split_sentences(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut current = String::new();
-    for ch in text.chars() {
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
         current.push(ch);
         if matches!(ch, '.' | '!' | '?') {
-            let trimmed = current.trim();
-            if !trimmed.is_empty() {
-                out.push(trimmed.to_owned());
+            // Junta pontuação seguida ("...", "?!").
+            while i + 1 < chars.len() && matches!(chars[i + 1], '.' | '!' | '?') {
+                i += 1;
+                current.push(chars[i]);
             }
-            current.clear();
+            let at_boundary = i + 1 >= chars.len() || chars[i + 1].is_whitespace();
+            let last_word = current
+                .trim_end_matches(['.', '!', '?'])
+                .rsplit(|c: char| c.is_whitespace() || c == '(')
+                .next()
+                .unwrap_or("")
+                .to_lowercase();
+            let is_abbreviation = ch == '.' && ABBREVIATIONS.contains(&last_word.as_str());
+            if at_boundary && !is_abbreviation {
+                let trimmed = current.trim();
+                if trimmed.chars().any(char::is_alphanumeric) {
+                    out.push(trimmed.to_owned());
+                }
+                current.clear();
+            }
         }
+        i += 1;
     }
     let tail = current.trim();
-    if !tail.is_empty() {
+    if tail.chars().any(char::is_alphanumeric) {
         out.push(tail.to_owned());
     }
     out

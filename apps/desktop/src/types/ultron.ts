@@ -51,14 +51,7 @@ export interface ChatMessage {
 export interface AuditEvent {
   id: string;
   timestamp: string;
-  type:
-    | 'session.created'
-    | 'agent.tool.started'
-    | 'agent.tool.completed'
-    | 'policy.decision'
-    | 'vault.retrieved'
-    | 'acp.negotiated'
-    | 'voice.command';
+  type: string;
   providerId: string;
   summary: string;
   risk?: RiskLevel;
@@ -68,10 +61,11 @@ export interface AuditEvent {
 export interface PendingApproval {
   id: string;
   sessionId: string;
-  providerId: ProviderId;
+  providerId: string;
   tool: string;
   risk: RiskLevel;
-  externalEffect: boolean;
+  /** Indefinido quando o Core não informa. */
+  externalEffect?: boolean;
   reason: string;
   input: Record<string, unknown>;
   callHash: string;

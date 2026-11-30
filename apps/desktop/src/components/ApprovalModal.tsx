@@ -75,7 +75,7 @@ export function ApprovalModal({ approval, queued = 1, onApprove, onDeny }: Appro
           </div>
           <div>
             <dt>Efeito externo</dt>
-            <dd>{approval.externalEffect ? 'Sim' : 'Não'}</dd>
+            <dd>{approval.externalEffect === undefined ? '—' : approval.externalEffect ? 'Sim' : 'Não'}</dd>
           </div>
         </dl>
 

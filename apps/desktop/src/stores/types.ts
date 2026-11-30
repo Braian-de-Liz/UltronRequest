@@ -1,0 +1,59 @@
+import type { AppStatusDto } from '../services/backend';
+import type {
+  ActiveView,
+  AuditEvent,
+  AutonomyProfile,
+  ChatMessage,
+  CoreState,
+  KnowledgeEdge,
+  KnowledgeNode,
+  PendingApproval,
+  ProviderId,
+  ProviderInfo,
+  SessionItem,
+  VoiceState,
+} from '../types/ultron';
+
+/** O que a interface usa, venha do Core real ou do modo demonstração. */
+export interface UltronStore {
+  mode: 'demo' | 'core';
+  /** Estado do Core (provedores, vault, voz); `null` no modo demonstração. */
+  status: AppStatusDto | null;
+  /** Aviso para o usuário (provedor indisponível, erro de turno…). */
+  notice: string | null;
+  dismissNotice: () => void;
+  /** Há um turno em andamento na sessão ativa. */
+  busy: boolean;
+  cancelTurn: () => void;
+  /** Grafo do vault; `null` quando não há (ou no modo demonstração). */
+  graph: { nodes: KnowledgeNode[]; edges: KnowledgeEdge[] } | null;
+  refreshAudit: () => void;
+  refreshGraph: () => void;
+  speakReplies: boolean;
+  setSpeakReplies: (on: boolean) => void;
+
+  providers: ProviderInfo[];
+  coreState: CoreState;
+  activeView: ActiveView;
+  setActiveView: (view: ActiveView) => void;
+  companionMode: boolean;
+  setCompanionMode: (on: boolean) => void;
+  profile: AutonomyProfile;
+  setProfile: (profile: AutonomyProfile) => void;
+  activeProvider: ProviderId;
+  setActiveProvider: (id: ProviderId) => void;
+  sessions: SessionItem[];
+  activeSessionId: string;
+  setActiveSessionId: (id: string) => void;
+  activeMessages: ChatMessage[];
+  auditEvents: AuditEvent[];
+  pendingApproval: PendingApproval | null;
+  queuedApprovals: number;
+  voiceState: VoiceState;
+  createSession: (title?: string) => unknown;
+  /** `false` quando o envio é recusado (ex.: aprovação pendente). */
+  sendMessage: (text: string) => boolean;
+  clearActiveMessages: () => void;
+  resolveApproval: (approved: boolean, approvalId?: string) => void;
+  togglePushToTalk: () => void;
+}

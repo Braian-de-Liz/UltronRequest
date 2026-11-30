@@ -8,7 +8,9 @@ import {
   PanelLeft,
   Plus,
   Settings2,
+  Square,
   Trash2,
+  X,
 } from 'lucide-react';
 
 import { AgentMonitorPanel } from './components/AgentMonitorPanel';
@@ -19,10 +21,16 @@ import { DEMO_NOTICE } from './services/ultronBridge';
 import { useUltronStore } from './stores/useUltronStore';
 import type { ActiveView, AutonomyProfile, ProviderId } from './types/ultron';
 
-const QUICK_PROMPTS = [
+const DEMO_PROMPTS = [
   'Analisar arquitetura do Ultron Core',
   'Delegar revisão para Kiro ACP',
   'Publicar build de release (Ação L2)',
+];
+
+const CORE_PROMPTS = [
+  'Resuma este projeto em poucas linhas',
+  'Liste os arquivos da raiz',
+  'O que está pendente aqui?',
 ];
 
 const VIEWS: Array<{ id: ActiveView; label: string }> = [
@@ -49,7 +57,14 @@ export function App() {
   useEffect(() => {
     const el = messagesRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [store.activeMessages.length]);
+  }, [store.activeMessages.length, store.activeMessages.at(-1)?.text.length]);
+
+  // Auditoria e grafo são lidos do Core quando a aba abre.
+  const { activeView, refreshAudit, refreshGraph } = store;
+  useEffect(() => {
+    if (activeView === 'monitor') refreshAudit();
+    if (activeView === 'graph') refreshGraph();
+  }, [activeView, refreshAudit, refreshGraph]);
 
   useEffect(() => {
     if (!menu) return;
@@ -68,13 +83,19 @@ export function App() {
   };
 
   const activeStatusLine =
-    store.coreState === 'recording'
-      ? 'Ouvindo comando de voz…'
-      : store.coreState === 'approval_required'
-        ? 'Aguardando sua aprovação'
-        : store.coreState === 'thinking'
-          ? 'Consultando memória local…'
-          : undefined;
+    store.voiceState === 'transcribing'
+      ? 'Transcrevendo…'
+      : store.coreState === 'recording'
+        ? 'Ouvindo…'
+        : store.coreState === 'approval_required'
+          ? 'Aguardando sua aprovação'
+          : store.coreState === 'tool_executing'
+            ? 'Usando ferramentas…'
+            : store.coreState === 'thinking'
+              ? 'Trabalhando…'
+              : undefined;
+  const isCore = store.mode === 'core';
+  const quickPrompts = isCore ? CORE_PROMPTS : DEMO_PROMPTS;
 
   const isRecording = store.voiceState === 'recording';
   const hasUserMessages = store.activeMessages.some((m) => m.role === 'user');
@@ -106,9 +127,11 @@ export function App() {
           <div className="brand">
             <span className="brand-mark" aria-hidden="true" />
             <h1 className="brand-name">Ultron</h1>
-            <span className="demo-badge" title={DEMO_NOTICE} data-testid="demo-badge">
-              Demonstração
-            </span>
+            {!isCore && (
+              <span className="demo-badge" title={DEMO_NOTICE} data-testid="demo-badge">
+                Demonstração
+              </span>
+            )}
           </div>
         </div>
 
@@ -203,7 +226,7 @@ export function App() {
               onChange={(e) => store.setActiveProvider(e.target.value as ProviderId)}
             >
               {store.providers.map((p) => (
-                <option key={p.id} value={p.id}>
+                <option key={p.id} value={p.id} disabled={p.status !== 'online'}>
                   {p.name}
                 </option>
               ))}
@@ -224,13 +247,62 @@ export function App() {
               ))}
             </select>
           </label>
-          <p className="popover-note">Policy fail-closed · SQLite WAL local</p>
+          {isCore && store.status ? (
+            <dl className="status-list" data-testid="core-status">
+              <div>
+                <dt>Projeto</dt>
+                <dd className="mono" title={store.status.projectRoot}>
+                  {store.status.projectRoot}
+                </dd>
+              </div>
+              <div>
+                <dt>Memória</dt>
+                <dd>{store.status.vault.detail}</dd>
+              </div>
+              <div>
+                <dt>Voz</dt>
+                <dd>{store.status.voice.detail}</dd>
+              </div>
+              {store.status.providers
+                .filter((p) => !p.available)
+                .map((p) => (
+                  <div key={p.id}>
+                    <dt>{p.name}</dt>
+                    <dd>{p.detail}</dd>
+                  </div>
+                ))}
+            </dl>
+          ) : (
+            <p className="popover-note">Modo demonstração · nada é executado</p>
+          )}
+          {isCore && store.status?.voice.tts && (
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={store.speakReplies}
+                onChange={(e) => store.setSpeakReplies(e.target.checked)}
+              />
+              <span>Ler respostas em voz alta</span>
+            </label>
+          )}
         </div>
       )}
 
       <main className="layout" inert={awaitingApproval}>
         <section className="stage">
-          {store.activeView === 'graph' && <KnowledgeGraph3D />}
+          {store.activeView === 'graph' &&
+            (isCore && !store.graph ? (
+              <div className="empty-state" data-testid="graph-empty">
+                <p className="empty-title">Nenhuma memória para mostrar</p>
+                <p>
+                  {store.status?.vault.configured
+                    ? store.status.vault.detail
+                    : 'Aponte um vault de notas em ULTRON_VAULT para ver o grafo da sua memória.'}
+                </p>
+              </div>
+            ) : (
+              <KnowledgeGraph3D nodes={store.graph?.nodes} edges={store.graph?.edges} />
+            ))}
 
           {store.activeView === 'monitor' && <AgentMonitorPanel events={store.auditEvents} />}
 
@@ -260,20 +332,40 @@ export function App() {
 
         <aside className="chat">
           <div className="chat-head">
-            <button
-              type="button"
-              className="ghost-btn"
-              aria-label="Limpar conversa"
-              title="Limpar conversa"
-              onClick={store.clearActiveMessages}
-            >
-              <Trash2 size={14} />
-            </button>
+            {isCore ? (
+              <button
+                type="button"
+                className="ghost-btn"
+                aria-label="Nova conversa"
+                title="Nova conversa"
+                onClick={() => void store.createSession()}
+              >
+                <Plus size={14} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ghost-btn"
+                aria-label="Limpar conversa"
+                title="Limpar conversa"
+                onClick={store.clearActiveMessages}
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
           </div>
 
-          <div className="messages" data-testid="chat-messages" ref={messagesRef}>
+          <div
+            className="messages"
+            data-testid="chat-messages"
+            ref={messagesRef}
+            aria-live="polite"
+          >
             {store.activeMessages.map((msg) => (
-              <article key={msg.id} className={`msg msg--${msg.role}`}>
+              <article
+                key={msg.id}
+                className={`msg msg--${msg.role} ${msg.streaming ? 'msg--streaming' : ''}`}
+              >
                 {msg.role === 'system' && <span className="msg-label">PolicyEngine</span>}
                 <p>{msg.text}</p>
                 {msg.sources && msg.sources.length > 0 && (
@@ -291,7 +383,7 @@ export function App() {
 
           {!hasUserMessages && (
             <div className="suggestions">
-              {QUICK_PROMPTS.map((qp) => (
+              {quickPrompts.map((qp) => (
                 <button
                   key={qp}
                   type="button"
@@ -301,6 +393,20 @@ export function App() {
                   {qp}
                 </button>
               ))}
+            </div>
+          )}
+
+          {store.notice && (
+            <div className="notice" role="status" data-testid="notice">
+              <span>{store.notice}</span>
+              <button
+                type="button"
+                className="ghost-btn"
+                aria-label="Fechar aviso"
+                onClick={store.dismissNotice}
+              >
+                <X size={12} />
+              </button>
             </div>
           )}
 
@@ -314,14 +420,26 @@ export function App() {
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
-            <button
-              type="submit"
-              className="send-btn"
-              aria-label="Enviar mensagem"
-              disabled={!draft.trim() || awaitingApproval}
-            >
-              <ArrowUp size={16} />
-            </button>
+            {store.busy ? (
+              <button
+                type="button"
+                className="send-btn send-btn--stop"
+                aria-label="Parar resposta"
+                title="Parar"
+                onClick={store.cancelTurn}
+              >
+                <Square size={12} />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="send-btn"
+                aria-label="Enviar mensagem"
+                disabled={!draft.trim() || awaitingApproval}
+              >
+                <ArrowUp size={16} />
+              </button>
+            )}
           </form>
         </aside>
       </main>

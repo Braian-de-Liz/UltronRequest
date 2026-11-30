@@ -22,6 +22,7 @@ Vitest.
 | `ultron-voice` | Voice Interface: máquina de estados Push-to-Talk, VAD/STT (`ScriptedStt` + métrica WER em PT-BR), `TtsPlayer` por sentença com barge-in e fallback, `VoiceProfileStore` (sem envio remoto sem aprovação) e pipeline de voz com invariante do Cenário Crítico 11 (áudio ambiente nunca confirma L2+) |
 | `ultron-mcp` | MCP Server local (stdio e `LoopbackMcpServer` HTTP em loopback com autenticação Bearer obrigatória, escopo por projeto e esquemas `schemars`) e `McpClient` para servidores externos (risco padrão restritivo `L2` + `external_effect`, isolamento de queda e resistência a injeção em descrições) |
 | `ultron-testkit` | `ManualClock`, `ManualClockSleeper`, `SequentialIds`, `ScriptedAgent`, `ScriptedLlm`, `FakeTools`, `RecordingAudit`, binários `fake-claude` e `fake-acp` e roteiros de contrato |
+| `ultron-app` | Camada de aplicação sem Tauri: `UltronApp` sobe o Core com dados persistentes e registra o que existe na máquina (Claude Code com `ultron-hook` + memória via MCP, Kiro, motor Nativo com provedor HTTP e ferramentas reais), aprovação pela interface, memória do vault no contexto, operador de sistema, voz (STT/TTS por comando) e a ponte HTTP de desenvolvimento `ultron-bridge` |
 | `apps/desktop` | Interface futurista React + TypeScript + **Three.js 3D** (`NeuralCoreScene` reativo ao estado do Core, `KnowledgeGraph3D` interativo para Vault + Graphify, HUD glassmorphic, chat com proveniência, Push-to-Talk, Agent & Policy Audit Monitor, modo Floating Companion e Modal de Aprovação L2+ vinculado ao hash da chamada) |
 
 Fase 2 entregue por completo: processo por turno, mapeamento de eventos do
@@ -43,6 +44,37 @@ adaptadores Anthropic e OpenAI-compatible e troca de engine (Agent ↔ Native)
 na mesma sessão preservando histórico e auditoria.
 
 Migrações SQL ficam em `resources/migrations/`. Uma migração publicada nunca é editada: crie uma nova.
+
+## Rodando de verdade
+
+A interface usa o Core real sempre que há um: no app desktop (Tauri) ou no
+navegador pela ponte de desenvolvimento. Sem nenhum dos dois, ela entra em
+**modo demonstração** e diz isso na tela.
+
+```bash
+# App desktop (Linux precisa de libwebkit2gtk-4.1-dev)
+cargo build -p ultron-security --bin ultron-hook   # política do Ultron no Claude Code
+pnpm --dir apps/desktop tauri dev
+
+# Ou no navegador, com a ponte HTTP (loopback + token + origem do Vite)
+ULTRON_BRIDGE_TOKEN=$(openssl rand -hex 16) cargo run -p ultron-app --bin ultron-bridge
+pnpm --dir apps/desktop dev
+# abra http://localhost:1420/?bridge=http://127.0.0.1:1421&token=<o mesmo token>
+```
+
+O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados):
+
+| Peça | Como ligar |
+| ---- | ---------- |
+| Pasta do projeto | `ULTRON_PROJECT_ROOT` (padrão: pasta de onde o app foi aberto) |
+| Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta do projeto, com o `ultron-hook` aplicando a política e a memória do Ultron por MCP |
+| Motor Nativo | `ANTHROPIC_API_KEY`, ou `ULTRON_NATIVE_API=ollama` + `ULTRON_NATIVE_MODEL` (+ `ULTRON_NATIVE_BASE_URL`) |
+| Memória | `ULTRON_VAULT` apontando para um vault Markdown/Obsidian |
+| Voz | `whisper-cli` + `ULTRON_WHISPER_MODEL` para ouvir; `espeak-ng`/`say`/SAPI para falar |
+
+A chave de API nunca vai para o `config.json`: ele guarda só o nome da
+variável (`api_key_env`). O que estiver faltando aparece nas Configurações,
+com o motivo, em vez de derrubar o app.
 
 ## Comandos
 

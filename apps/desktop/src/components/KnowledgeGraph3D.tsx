@@ -5,7 +5,7 @@ import {
   INITIAL_KNOWLEDGE_EDGES,
   INITIAL_KNOWLEDGE_NODES,
 } from '../services/ultronBridge';
-import type { KnowledgeNode } from '../types/ultron';
+import type { KnowledgeEdge, KnowledgeNode } from '../types/ultron';
 
 function canCreateWebGL(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
@@ -67,27 +67,42 @@ function bezierPoint(a: THREE.Vector3, c: THREE.Vector3, b: THREE.Vector3, t: nu
   return out;
 }
 
-const nodeById = new Map(INITIAL_KNOWLEDGE_NODES.map((n) => [n.id, n]));
+interface KnowledgeGraph3DProps {
+  /** Notas do vault; sem elas, a constelação de exemplo do modo demonstração. */
+  nodes?: KnowledgeNode[];
+  edges?: KnowledgeEdge[];
+}
 
-export function KnowledgeGraph3D() {
+export function KnowledgeGraph3D({ nodes, edges }: KnowledgeGraph3DProps = {}) {
+  const NODES = nodes && nodes.length > 0 ? nodes : INITIAL_KNOWLEDGE_NODES;
+  const nodeById = useMemo(() => new Map(NODES.map((n) => [n.id, n])), [NODES]);
+  const EDGES = useMemo(
+    () =>
+      (nodes && nodes.length > 0 ? (edges ?? []) : INITIAL_KNOWLEDGE_EDGES).filter(
+        (e) => nodeById.has(e.from) && nodeById.has(e.to),
+      ),
+    [edges, nodeById, nodes],
+  );
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labelRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const [selected, setSelected] = useState<KnowledgeNode>(INITIAL_KNOWLEDGE_NODES[0]);
+  const [selectedState, setSelected] = useState<KnowledgeNode>(NODES[0]);
+  const selected = nodeById.get(selectedState.id) ?? NODES[0];
   const selectedIdRef = useRef(selected.id);
   selectedIdRef.current = selected.id;
   const [webgl, setWebgl] = useState(true);
   const hoverRef = useRef(false);
 
-  const connections = useMemo(
-    () =>
-      INITIAL_KNOWLEDGE_EDGES.filter((e) => e.from === selected.id || e.to === selected.id).map(
-        (e) => {
-          const otherId = e.from === selected.id ? e.to : e.from;
-          return { relation: e.relation, node: nodeById.get(otherId) };
-        },
-      ),
-    [selected.id],
-  );
+  // Um vizinho aparece uma vez só, mesmo com link nos dois sentidos.
+  const connections = useMemo(() => {
+    const seen = new Set<string>();
+    return EDGES.filter((e) => e.from === selected.id || e.to === selected.id).flatMap((e) => {
+      const otherId = e.from === selected.id ? e.to : e.from;
+      if (seen.has(otherId)) return [];
+      seen.add(otherId);
+      return [{ relation: e.relation, node: nodeById.get(otherId) }];
+    });
+  }, [EDGES, nodeById, selected.id]);
+  const sources = useMemo(() => new Set(NODES.map((n) => n.source)), [NODES]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -134,7 +149,7 @@ export function KnowledgeGraph3D() {
     const hitGeo = track(new THREE.SphereGeometry(0.42, 12, 12));
     const hitMat = track(new THREE.MeshBasicMaterial({ visible: false }));
 
-    for (const node of INITIAL_KNOWLEDGE_NODES) {
+    for (const node of NODES) {
       const pos = new THREE.Vector3(...node.position).multiplyScalar(SPREAD);
       mainPos.set(node.id, pos);
       const color = new THREE.Color(SOURCE_COLORS[node.source]);
@@ -188,7 +203,7 @@ export function KnowledgeGraph3D() {
       amp: number;
     }
     const sats: Sat[] = [];
-    for (const node of INITIAL_KNOWLEDGE_NODES) {
+    for (const node of NODES) {
       const center = mainPos.get(node.id)!;
       const count = node.id === 'core' ? 46 : 26;
       for (let i = 0; i < count; i++) {
@@ -260,7 +275,7 @@ export function KnowledgeGraph3D() {
     graph.add(new THREE.Points(satGeo, satMat));
 
     // ── Web of fine links (parent→satellite, satellite↔satellite, cross-cluster) ─
-    const mainIds = INITIAL_KNOWLEDGE_NODES.map((n) => n.id);
+    const mainIds = NODES.map((n) => n.id);
     const satIndexByParent = new Map<string, number[]>();
     sats.forEach((s, i) => {
       const list = satIndexByParent.get(s.parent) ?? [];
@@ -286,7 +301,7 @@ export function KnowledgeGraph3D() {
         if (best >= 0) pairs.push([si, best]);
       });
     }
-    for (const edge of INITIAL_KNOWLEDGE_EDGES) {
+    for (const edge of EDGES) {
       const a = satIndexByParent.get(edge.from) ?? [];
       const b = satIndexByParent.get(edge.to) ?? [];
       for (let k = 0; k < 2; k++) {
@@ -333,7 +348,7 @@ export function KnowledgeGraph3D() {
     }
     const edges: Edge[] = [];
     const tmp = new THREE.Vector3();
-    for (const e of INITIAL_KNOWLEDGE_EDGES) {
+    for (const e of EDGES) {
       const a = mainPos.get(e.from);
       const b = mainPos.get(e.to);
       if (!a || !b) continue;
@@ -593,7 +608,7 @@ export function KnowledgeGraph3D() {
 
       // project HTML labels
       const { width: w, height: h } = getSize();
-      for (const node of INITIAL_KNOWLEDGE_NODES) {
+      for (const node of NODES) {
         const el = labelRefs.current.get(node.id);
         if (!el) continue;
         world.copy(mainPos.get(node.id)!).applyMatrix4(graph.matrixWorld);
@@ -620,7 +635,7 @@ export function KnowledgeGraph3D() {
       renderer.dispose();
       canvasEl.remove();
     };
-  }, []);
+  }, [EDGES, NODES, nodeById]);
 
   return (
     <section
@@ -629,7 +644,7 @@ export function KnowledgeGraph3D() {
     >
       <div ref={containerRef} className="graph-canvas">
         <div className="graph-labels">
-          {INITIAL_KNOWLEDGE_NODES.map((node) => (
+          {NODES.map((node) => (
             <button
               key={node.id}
               ref={(el) => {
@@ -653,9 +668,11 @@ export function KnowledgeGraph3D() {
       <header className="graph-head">
         <h2>Grafo de conhecimento</h2>
         <div className="legend">
-          <span className="legend-item legend-item--vault">Vault</span>
-          <span className="legend-item legend-item--graphify">Graphify</span>
-          <span className="legend-item legend-item--sqlite">SQLite</span>
+          {sources.has('vault') && <span className="legend-item legend-item--vault">Vault</span>}
+          {sources.has('graphify') && (
+            <span className="legend-item legend-item--graphify">Graphify</span>
+          )}
+          {sources.has('sqlite') && <span className="legend-item legend-item--sqlite">SQLite</span>}
         </div>
       </header>
 

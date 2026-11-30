@@ -7,6 +7,7 @@
 
 mod app;
 mod approvals;
+pub mod commands;
 pub mod config;
 pub mod dto;
 pub mod memory;

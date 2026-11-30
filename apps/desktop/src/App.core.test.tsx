@@ -1,0 +1,263 @@
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import App from './App';
+import {
+  setBackendForTests,
+  type AppStatusDto,
+  type Backend,
+  type MessageDto,
+  type UiEventDto,
+} from './services/backend';
+
+const SESSION = '0190f000-0000-7000-8000-000000000001';
+
+function status(overrides: Partial<AppStatusDto> = {}): AppStatusDto {
+  return {
+    project: 'ultron',
+    projectRoot: '/home/eu/ultron',
+    dataDir: '/home/eu/.local/share/ultron',
+    profile: 'assisted',
+    providers: [
+      { id: 'claude-code', name: 'Claude Code', kind: 'agent', available: true, detail: 'hook', model: null },
+      {
+        id: 'native-engine',
+        name: 'Native Engine',
+        kind: 'native',
+        available: false,
+        detail: 'configure ANTHROPIC_API_KEY',
+        model: null,
+      },
+    ],
+    vault: { configured: false, available: false, notes: 0, detail: 'nenhum vault configurado' },
+    mcp: null,
+    voice: { stt: false, tts: false, detail: 'sem voz: instale whisper.cpp' },
+    desktopWindows: false,
+    ...overrides,
+  };
+}
+
+/** Backend em memória: grava cada comando e deixa o teste emitir eventos. */
+class FakeBackend implements Backend {
+  readonly transport = 'bridge' as const;
+  calls: Array<{ command: string; args: Record<string, unknown> }> = [];
+  messages: MessageDto[] = [];
+  listener: ((e: UiEventDto) => void) | null = null;
+  pendingTurn: ((reply: { reply: string }) => void) | null = null;
+  st = status();
+
+  async invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+    this.calls.push({ command, args });
+    const value = (() => {
+      switch (command) {
+        case 'status':
+          return this.st;
+        case 'list_sessions':
+          return [
+            {
+              id: SESSION,
+              title: 'Conversa real',
+              state: 'active',
+              createdAt: '2026-11-30T10:00:00Z',
+              updatedAt: '2026-11-30T10:00:00Z',
+            },
+          ];
+        case 'list_messages':
+          return this.messages;
+        case 'pending_approvals':
+          return [];
+        case 'send_message':
+          return new Promise((resolve) => {
+            this.pendingTurn = resolve;
+          });
+        case 'knowledge_graph':
+          return { available: false, nodes: [], edges: [] };
+        case 'audit_log':
+          return [
+            {
+              id: 'p1',
+              timestamp: '2026-11-30T10:01:00Z',
+              kind: 'policy.decision',
+              providerId: 'claude-code',
+              summary: 'Bash → requer aprovação humana',
+              decision: 'require_approval',
+            },
+          ];
+        default:
+          return null;
+      }
+    })();
+    return value as T;
+  }
+
+  listen(onEvent: (e: UiEventDto) => void) {
+    this.listener = onEvent;
+    return () => {
+      this.listener = null;
+    };
+  }
+
+  emit(event: UiEventDto) {
+    act(() => this.listener?.(event));
+  }
+
+  sent() {
+    return this.calls.filter((c) => c.command === 'send_message');
+  }
+}
+
+let backend: FakeBackend;
+
+beforeEach(() => {
+  backend = new FakeBackend();
+  setBackendForTests(backend);
+});
+
+afterEach(() => setBackendForTests(undefined));
+
+describe('Ultron ligado ao Core', () => {
+  it('carrega sessões do Core e não se apresenta como demonstração', async () => {
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+    expect(screen.queryByTestId('demo-badge')).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Sessões' }));
+    expect(screen.getByText('Conversa real')).toBeInTheDocument();
+  });
+
+  it('envia ao provedor real, mostra o texto chegando e a resposta gravada', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.listener).not.toBeNull());
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+
+    await user.type(screen.getByPlaceholderText(/Envie um comando/i), 'resuma o projeto{enter}');
+    expect(backend.sent()[0].args).toEqual({
+      sessionId: SESSION,
+      providerId: 'claude-code',
+      text: 'resuma o projeto',
+    });
+    expect(screen.getByText('resuma o projeto')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Parar resposta' })).toBeInTheDocument();
+    expect(screen.getByTestId('neural-core-3d')).toHaveAttribute('data-core-state', 'thinking');
+
+    backend.emit({ kind: 'agent.text_delta', sessionId: SESSION, payload: { text: 'É um ' } });
+    backend.emit({ kind: 'agent.text_delta', sessionId: SESSION, payload: { text: 'assistente.' } });
+    expect(screen.getByText('É um assistente.')).toBeInTheDocument();
+
+    backend.messages = [
+      { id: 'u1', sessionId: SESSION, role: 'user', text: 'resuma o projeto', createdAt: '2026-11-30T10:00:00Z', interrupted: false },
+      { id: 'a1', sessionId: SESSION, role: 'assistant', text: 'É um assistente.', createdAt: '2026-11-30T10:00:01Z', interrupted: false },
+    ];
+    backend.emit({ kind: 'message.created', sessionId: SESSION, payload: { role: 'assistant' } });
+    await act(async () => backend.pendingTurn?.({ reply: 'É um assistente.' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('neural-core-3d')).toHaveAttribute('data-core-state', 'idle'),
+    );
+    expect(screen.getAllByText('É um assistente.')).toHaveLength(1);
+  });
+
+  it('abre o modal com o pedido real de aprovação e devolve a decisão ao Core', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.listener).not.toBeNull());
+
+    backend.emit({
+      kind: 'approval.requested',
+      sessionId: SESSION,
+      payload: {
+        approval_id: 'ap-1',
+        session_id: SESSION,
+        provider_id: 'native-engine',
+        tool: 'write_file',
+        input: { path: 'notas.md', content: 'oi' },
+        call_hash: 'abc123',
+        reason: 'requer aprovação humana',
+      },
+    });
+    expect(screen.getByTestId('approval-modal')).toHaveTextContent('write_file');
+    expect(screen.getByTestId('approval-call-hash')).toHaveTextContent('abc123');
+    expect(screen.getByTestId('neural-core-3d')).toHaveAttribute('data-core-state', 'approval_required');
+
+    await user.click(screen.getByRole('button', { name: 'Aprovar Esta Chamada' }));
+    expect(backend.calls.find((c) => c.command === 'resolve_approval')?.args).toEqual({
+      approvalId: 'ap-1',
+      approved: true,
+    });
+    expect(screen.queryByTestId('approval-modal')).not.toBeInTheDocument();
+  });
+
+  it('não envia a um provedor indisponível e explica o porquê', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+
+    await user.click(screen.getByRole('button', { name: 'Configurações' }));
+    const select = screen.getByLabelText('Provedor ativo');
+    expect(screen.getByRole('option', { name: /Native Engine \(indisponível\)/ })).toBeDisabled();
+    expect(screen.getByTestId('core-status')).toHaveTextContent('/home/eu/ultron');
+    expect(select).toHaveValue('claude-code');
+  });
+
+  it('mostra auditoria real e o estado vazio do grafo sem vault', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+
+    await user.click(screen.getByRole('button', { name: 'Auditoria' }));
+    expect(await screen.findByText('Bash → requer aprovação humana')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Grafo' }));
+    expect(await screen.findByTestId('graph-empty')).toHaveTextContent('ULTRON_VAULT');
+  });
+
+  it('Push-to-Talk sem transcrição configurada avisa em vez de fingir que ouviu', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'status')).toBe(true));
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+
+    await user.click(screen.getByRole('button', { name: 'Push-to-Talk' }));
+    expect(screen.getByTestId('notice')).toHaveTextContent('whisper.cpp');
+    expect(screen.getByTestId('neural-core-3d')).toHaveAttribute('data-core-state', 'idle');
+    expect(backend.calls.some((c) => c.command === 'transcribe')).toBe(false);
+  });
+});
+
+describe('recargas fora de ordem', () => {
+  it('uma resposta antiga da lista de mensagens não apaga a mais nova', async () => {
+    const slow = new FakeBackend();
+    const resolvers: Array<(v: MessageDto[]) => void> = [];
+    let intercept = false;
+    const base = slow.invoke.bind(slow);
+    slow.invoke = (<T,>(command: string, args: Record<string, unknown> = {}) => {
+      if (command === 'list_messages' && intercept) {
+        slow.calls.push({ command, args });
+        return new Promise<T>((resolve) => resolvers.push(resolve as (v: MessageDto[]) => void));
+      }
+      return base<T>(command, args);
+    }) as typeof slow.invoke;
+    setBackendForTests(slow);
+    render(<App />);
+    await waitFor(() => expect(slow.listener).not.toBeNull());
+    await waitFor(() => expect(slow.calls.filter((c) => c.command === 'pending_approvals').length).toBe(1));
+    intercept = true;
+
+    const old: MessageDto[] = [
+      { id: 'u1', sessionId: SESSION, role: 'user', text: 'pergunta', createdAt: '2026-11-30T10:00:00Z', interrupted: false },
+    ];
+    const fresh: MessageDto[] = [
+      ...old,
+      { id: 'a1', sessionId: SESSION, role: 'assistant', text: 'resposta nova', createdAt: '2026-11-30T10:00:01Z', interrupted: false },
+    ];
+    slow.emit({ kind: 'message.created', sessionId: SESSION, payload: { role: 'user' } });
+    slow.emit({ kind: 'message.created', sessionId: SESSION, payload: { role: 'assistant' } });
+    await waitFor(() => expect(resolvers.length).toBe(2));
+    // A recarga mais nova responde primeiro; a antiga chega depois.
+    await act(async () => resolvers[1](fresh));
+    await act(async () => resolvers[0](old));
+    expect(screen.getByText('resposta nova')).toBeInTheDocument();
+  });
+});

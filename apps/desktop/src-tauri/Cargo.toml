@@ -13,6 +13,5 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-ultron-core = { path = "../../../crates/ultron-core" }
-ultron-storage = { path = "../../../crates/ultron-storage" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+ultron-app = { path = "../../../crates/ultron-app" }
+ultron-events = { path = "../../../crates/ultron-events" }
