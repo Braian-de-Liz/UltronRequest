@@ -401,15 +401,15 @@ button {
 }
 
 .dot--vault {
-  background: #ef4444;
+  background: #ff2d3d;
 }
 
 .dot--graphify {
-  background: #fb923c;
+  background: #ff7a4d;
 }
 
 .dot--sqlite {
-  background: #d4d4d4;
+  background: #f3d3c8;
 }
 
 /* ───────────── Stage ───────────── */
@@ -568,7 +568,7 @@ button {
   font-size: 13px;
 }
 
-.panel:not(.graph) .panel-head {
+.panel .panel-head {
   max-width: 860px;
 }
 
@@ -645,6 +645,95 @@ button {
 
 /* Graph */
 
+.graph {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.graph-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+.graph-head,
+.inspector,
+.graph-hint {
+  z-index: 1;
+}
+
+.graph-canvas canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  touch-action: none;
+}
+
+.graph-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.graph-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: auto;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--text-dim);
+  background: rgba(10, 9, 9, 0.55);
+  backdrop-filter: blur(4px);
+  transition: color 0.15s, background 0.15s;
+  will-change: transform;
+}
+
+.graph-label:hover {
+  color: var(--text);
+}
+
+.graph-label--active {
+  color: #fff;
+  background: rgba(229, 72, 77, 0.22);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.graph--fallback .graph-labels {
+  position: static;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 140px 32px 0;
+  max-width: 640px;
+}
+
+.graph--fallback .graph-label {
+  position: static;
+}
+
+.graph-head {
+  position: absolute;
+  top: 84px;
+  left: 32px;
+  right: 32px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  pointer-events: none;
+}
+
+.graph-head h2 {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
 .legend {
   display: flex;
   gap: 14px;
@@ -666,43 +755,35 @@ button {
 }
 
 .legend-item--vault::before {
-  background: #ef4444;
+  background: #ff2d3d;
+  box-shadow: 0 0 8px #ff2d3d;
 }
 
 .legend-item--graphify::before {
-  background: #fb923c;
+  background: #ff7a4d;
+  box-shadow: 0 0 8px #ff7a4d;
 }
 
 .legend-item--sqlite::before {
-  background: #d4d4d4;
-}
-
-.graph-body {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
-  overflow: hidden;
-}
-
-.graph-canvas {
-  position: relative;
-  min-height: 320px;
-  overflow: hidden;
-}
-
-.graph-canvas canvas {
-  position: absolute;
-  inset: 0;
-  display: block;
+  background: #f3d3c8;
+  box-shadow: 0 0 8px #f3d3c8;
 }
 
 .inspector {
+  position: absolute;
+  left: 32px;
+  bottom: 32px;
+  width: 300px;
+  max-height: calc(100% - 160px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 4px 0 4px 24px;
-  overflow-y: auto;
+  gap: 6px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: rgba(14, 12, 12, 0.72);
+  backdrop-filter: blur(14px);
 }
 
 .inspector h3 {
@@ -715,35 +796,53 @@ button {
   font-size: 13px;
 }
 
-.node-list {
+.connections {
+  list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-top: 12px;
-  padding-top: 12px;
+  margin-top: 10px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
 }
 
-.node-btn {
-  display: flex;
+.connection {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 112px 6px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
+  padding: 5px 4px;
+  border-radius: 6px;
   text-align: left;
+  font-size: 12px;
   color: var(--text-dim);
-  transition: background 0.15s, color 0.15s;
 }
 
-.node-btn:hover {
+.connection:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
 
-.node-btn--active {
-  background: var(--surface-2);
-  color: var(--text);
+.connection-rel {
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.connection-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-hint {
+  position: absolute;
+  right: 32px;
+  bottom: 32px;
+  font-size: 12px;
+  color: var(--text-faint);
+  pointer-events: none;
 }
 
 /* ───────────── Chat ───────────── */
@@ -1064,13 +1163,12 @@ button {
     grid-template-columns: minmax(0, 1fr) 340px;
   }
 
-  .graph-body {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(280px, 1fr) auto;
+  .inspector {
+    width: 260px;
   }
 
-  .inspector {
-    padding: 16px 0 0;
+  .graph-hint {
+    display: none;
   }
 }
 
