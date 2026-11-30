@@ -15,7 +15,9 @@ const f = (n: number) => n.toFixed(4);
 const CORE_GLSL = /* glsl */ `
   const float CORE_SCALE = 0.66;
   const float CORE_SPEED = 0.85;
-  const float CORE_TURB = 0.24;
+  // Turbulência das fitas: segue o estado do agente (ver coreState.ts).
+  uniform float uCoreTurb;
+  #define CORE_TURB uCoreTurb
 
   float h1(float n) { return fract(sin(n * 91.345) * 47453.5453); }
   vec3 jitter(float s) {
@@ -98,6 +100,7 @@ export const VELOCITY_SHADER = /* glsl */ `
   uniform float uKick;
   uniform float uTime;
   uniform float uProcedural;
+  uniform float uClockRate;
 
   ${CORE_GLSL}
 
@@ -121,7 +124,9 @@ export const VELOCITY_SHADER = /* glsl */ `
       vec3 n0;
       float k0;
       goal = coreTarget(target, uTime, n0, k0);
-      vec3 ahead = coreTarget(target, uTime + 0.02, n0, k0);
+      // uTime é o relógio do núcleo, que anda mais rápido quando o agente
+      // trabalha; 0.02 s reais equivalem a 0.02 * uClockRate nele.
+      vec3 ahead = coreTarget(target, uTime + 0.02 * uClockRate, n0, k0);
       goalVel = (ahead - goal) / 0.02;
     }
 
@@ -176,6 +181,8 @@ export const POINTS_VERTEX = /* glsl */ `
   uniform float uTime;
   uniform float uProcedural;
   uniform float uCoreMix;
+  uniform vec3 uCoreTint;
+  uniform float uCoreGlow;
   uniform vec3 uBase;
   uniform vec3 uShadow;
   uniform vec3 uMid;
@@ -211,7 +218,6 @@ export const POINTS_VERTEX = /* glsl */ `
     float diffuse = max(dot(n, light), 0.0);
     float rim = pow(1.0 - abs(n.z), 2.0);
 
-    // Cores do núcleo: as mesmas do NeuralCoreScene em repouso.
     // Núcleo em tons intermediários: vermelho só nas fitas principais,
     // o resto em rosado acinzentado e grafite.
     vec3 core = kind < 0.5 ? vec3(0.72, 0.45, 0.44)
@@ -220,6 +226,9 @@ export const POINTS_VERTEX = /* glsl */ `
       : kind < 3.5 ? vec3(0.36, 0.25, 0.25) * (0.7 + 0.9 * rim)
       : vec3(0.7, 0.55, 0.55) * 0.45;
     core *= kind < 2.5 ? 0.8 + 0.35 * diffuse : 1.0;
+    // Estado do agente: tom (âmbar na ferramenta, rosado na aprovação) e
+    // pulso de brilho. A poeira pulsa menos para não piscar a tela toda.
+    core *= uCoreTint * (kind > 3.5 ? 1.0 + (uCoreGlow - 1.0) * 0.4 : uCoreGlow);
 
     // Formas: paleta da interface em três paradas. A estrutura vai do
     // grafite a um rosado acinzentado; só os tons mais altos chegam ao

@@ -1364,6 +1364,45 @@ button {
   color: var(--text-faint);
 }
 
+.particle-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.particle-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+.particle-state--busy {
+  color: var(--accent);
+}
+
+.particle-state--busy::before {
+  opacity: 1;
+  animation: particle-state-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes particle-state-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .particle-state--busy::before {
+    animation: none;
+  }
+}
+
 .particle-controls {
   position: absolute;
   left: 32px;

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import * as THREE from 'three';
 import { GPUComputationRenderer } from 'three/examples/jsm/misc/GPUComputationRenderer.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { CoreState } from '../types/ultron';
+import { coreMotion } from '../effects/particleModel/coreState';
 
 import {
   PARTICLE_COUNT,
@@ -45,7 +47,12 @@ const idle = (fn: () => void) => {
 
 const COUNT_LABEL = PARTICLE_COUNT.toLocaleString('pt-BR');
 
-export function ParticleModel() {
+export interface ParticleModelProps {
+  /** Estado do agente: o núcleo de partículas acelera, muda de tom e pulsa com ele. */
+  coreState?: CoreState;
+}
+
+export function ParticleModel({ coreState = 'idle' }: ParticleModelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<SceneHandle | null>(null);
   const [shape, setShape] = useState<ShapeId | 'file'>(SHAPES[0].id);
@@ -53,6 +60,10 @@ export function ParticleModel() {
   const [fileName, setFileName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [supported] = useState(canCreateWebGL2);
+  // O laço de animação lê o estado por aqui, sem recriar a cena.
+  const motionRef = useRef(coreMotion(coreState));
+  motionRef.current = coreMotion(coreState);
+  const busy = coreState !== 'idle';
 
   useEffect(() => {
     const container = containerRef.current;
@@ -114,6 +125,8 @@ export function ParticleModel() {
     velUniforms.uKick = { value: 0 };
     velUniforms.uTime = { value: 0 };
     velUniforms.uProcedural = { value: 0 };
+    velUniforms.uClockRate = { value: 1 };
+    velUniforms.uCoreTurb = { value: motionRef.current.turbulence };
     posVar.material.uniforms.uDelta = { value: 0 };
 
     const initError = gpu.init();
@@ -150,6 +163,9 @@ export function ParticleModel() {
         uTime: { value: 0 },
         uProcedural: { value: 0 },
         uCoreMix: { value: 0 },
+        uCoreTurb: { value: motionRef.current.turbulence },
+        uCoreTint: { value: new THREE.Vector3(1, 1, 1) },
+        uCoreGlow: { value: 1 },
         uScale: { value: 1 },
         // Cores da interface, em tons intermediários: vermelho dessaturado,
         // rosado acinzentado, grafite e um contorno rosa claro.
@@ -221,6 +237,13 @@ export function ParticleModel() {
     // ── Laço ──────────────────────────────────────────────────────────
     const clock = new THREE.Clock();
     let raf = 0;
+    // Relógio do núcleo: anda na velocidade do estado do agente. Acumular
+    // (em vez de multiplicar o tempo) evita saltos quando o estado muda.
+    let coreClock = 0;
+    let rate = motionRef.current.speed;
+    let pulseAmp = 0;
+    let pulsePhase = 0;
+    const tint = material.uniforms.uCoreTint.value as THREE.Vector3;
     const frame = () => {
       raf = requestAnimationFrame(frame);
       const dt = Math.min(clock.getDelta(), 1 / 30);
@@ -235,8 +258,23 @@ export function ParticleModel() {
       // As cores do núcleo entram e saem aos poucos junto com a forma.
       const coreMix = material.uniforms.uCoreMix;
       coreMix.value += (material.uniforms.uProcedural.value - coreMix.value) * Math.min(1, dt * 1.6);
-      velUniforms.uTime.value = t;
-      material.uniforms.uTime.value = t;
+      // Transição suave entre estados (cerca de meio segundo).
+      const motion = motionRef.current;
+      const ease = Math.min(1, dt * 2.5);
+      rate += (motion.speed - rate) * ease;
+      coreClock += dt * rate;
+      const turb = material.uniforms.uCoreTurb;
+      turb.value += (motion.turbulence - turb.value) * ease;
+      velUniforms.uCoreTurb.value = turb.value;
+      tint.x += (motion.tint[0] - tint.x) * ease;
+      tint.y += (motion.tint[1] - tint.y) * ease;
+      tint.z += (motion.tint[2] - tint.z) * ease;
+      pulseAmp += (motion.pulse - pulseAmp) * ease;
+      pulsePhase += dt * motion.pulseRate;
+      material.uniforms.uCoreGlow.value = 1 + pulseAmp * (0.5 + 0.5 * Math.sin(pulsePhase));
+      velUniforms.uClockRate.value = rate;
+      velUniforms.uTime.value = coreClock;
+      material.uniforms.uTime.value = coreClock;
       points.updateMatrixWorld();
 
       // Raio do cursor no espaço do modelo.
@@ -284,13 +322,20 @@ export function ParticleModel() {
   // Troca automática: depois de cada forma, prepara a próxima em segundo
   // plano para a transição não engasgar. Escolher uma forma reinicia a conta.
   useEffect(() => {
-    if (!supported || !auto || shape === 'file') return;
+    if (!supported || !auto || busy || shape === 'file') return;
     const index = SHAPES.findIndex((s) => s.id === shape);
     const next = SHAPES[(index + 1) % SHAPES.length].id;
     idle(() => sampledShape(next));
     const timer = window.setTimeout(() => pickShape(next), CYCLE_MS);
     return () => window.clearTimeout(timer);
-  }, [supported, auto, shape]);
+  }, [supported, auto, busy, shape]);
+
+  // Agente trabalhando: o modelo volta para o Núcleo e fica nele até o
+  // agente voltar ao repouso. Um .glb aberto pelo usuário não é trocado.
+  useEffect(() => {
+    if (!supported || !busy || shape === 'core' || shape === 'file') return;
+    pickShape('core');
+  }, [supported, busy, shape]);
 
   const loadFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -319,6 +364,9 @@ export function ParticleModel() {
           <h2>Modelo de partículas</h2>
           <p className="particle-sub">{COUNT_LABEL} pontos simulados na GPU</p>
           {supported && <p className="particle-sub">Passe o cursor sobre o modelo para espalhar as partículas</p>}
+          <p className={`particle-state ${busy ? 'particle-state--busy' : ''}`} data-core-state={coreState}>
+            Agente: {coreMotion(coreState).label}
+          </p>
         </div>
       </header>
 

@@ -313,7 +313,7 @@ export function App() {
               <KnowledgeGraph3D nodes={store.graph?.nodes} edges={store.graph?.edges} />
             ))}
 
-          {store.activeView === 'model' && <ParticleModel />}
+          {store.activeView === 'model' && <ParticleModel coreState={store.coreState} />}
 
           {store.activeView === 'monitor' && <AgentMonitorPanel events={store.auditEvents} />}
 
