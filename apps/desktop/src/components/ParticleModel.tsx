@@ -112,6 +112,8 @@ export function ParticleModel() {
     velUniforms.uActive = { value: 0 };
     velUniforms.uDelta = { value: 0 };
     velUniforms.uKick = { value: 0 };
+    velUniforms.uTime = { value: 0 };
+    velUniforms.uProcedural = { value: 0 };
     posVar.material.uniforms.uDelta = { value: 0 };
 
     const initError = gpu.init();
@@ -143,6 +145,9 @@ export function ParticleModel() {
         tTarget: { value: targetTexture },
         uSize: { value: 0.0115 },
         uCalm: { value: 1 }, // a entrada também não pinta de vermelho
+        uTime: { value: 0 },
+        uProcedural: { value: 0 },
+        uCoreMix: { value: 0 },
         uScale: { value: 1 },
         uBase: { value: new THREE.Color(0xf1e9e6) },
         uHot: { value: new THREE.Color(0xf2555a) },
@@ -159,7 +164,9 @@ export function ParticleModel() {
     setScale(initial.height);
 
     handleRef.current = {
-      setModel: ({ targets, normals }, kick = false) => {
+      setModel: ({ targets, normals, procedural = false }, kick = false) => {
+        velUniforms.uProcedural.value = procedural ? 1 : 0;
+        material.uniforms.uProcedural.value = procedural ? 1 : 0;
         if (kick) {
           velUniforms.uKick.value = 1.6;
           material.uniforms.uCalm.value = 1;
@@ -217,6 +224,11 @@ export function ParticleModel() {
       // Balanço em vez de giro completo: as formas ficam sempre de frente.
       points.rotation.set(-tilt.x + Math.sin(t * 0.2) * 0.08, Math.sin(t * 0.25) * 0.6 + tilt.y, 0);
       material.uniforms.uCalm.value = Math.max(0, material.uniforms.uCalm.value - dt * 0.45);
+      // As cores do núcleo entram e saem aos poucos junto com a forma.
+      const coreMix = material.uniforms.uCoreMix;
+      coreMix.value += (material.uniforms.uProcedural.value - coreMix.value) * Math.min(1, dt * 1.6);
+      velUniforms.uTime.value = t;
+      material.uniforms.uTime.value = t;
       points.updateMatrixWorld();
 
       // Raio do cursor no espaço do modelo.

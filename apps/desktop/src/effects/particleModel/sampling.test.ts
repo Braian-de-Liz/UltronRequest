@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 
-import { MODEL_RADIUS, SHAPES, buildShape, geometryFromObject, sampleGeometry } from './sampling';
+import {
+  CORE_PART,
+  MODEL_RADIUS,
+  SHAPES,
+  buildShape,
+  coreParams,
+  geometryFromObject,
+  sampleGeometry,
+} from './sampling';
 
 describe('sampleGeometry', () => {
   it('espalha os pontos e normaliza o modelo ao raio padrão', () => {
@@ -31,6 +39,7 @@ describe('sampleGeometry', () => {
 
   it('gera todas as formas embutidas', () => {
     for (const s of SHAPES) {
+      if (s.id === 'core') continue;
       const { targets } = sampleGeometry(buildShape(s.id), 300);
       expect(targets.every(Number.isFinite)).toBe(true);
     }
@@ -53,5 +62,22 @@ describe('geometryFromObject', () => {
 
   it('devolve null sem malhas', () => {
     expect(geometryFromObject(new THREE.Group())).toBeNull();
+  });
+});
+
+describe('coreParams', () => {
+  it('distribui as partículas entre fitas, anéis, esfera e poeira', () => {
+    const { targets, procedural } = coreParams(10000);
+    expect(procedural).toBe(true);
+    const parts = new Map<number, number>();
+    for (let i = 0; i < 10000; i++) parts.set(targets[i * 4], (parts.get(targets[i * 4]) ?? 0) + 1);
+    for (let p = 0; p <= CORE_PART.dust; p++) expect(parts.get(p)).toBeGreaterThan(0);
+    expect([...parts.keys()].every((p) => p >= 0 && p <= CORE_PART.dust)).toBe(true);
+    const ribbons = [...parts].filter(([p]) => p < CORE_PART.ring).reduce((n, [, c]) => n + c, 0);
+    expect(ribbons / 10000).toBeCloseTo(0.65, 1);
+  });
+
+  it('é a forma principal', () => {
+    expect(SHAPES[0].id).toBe('core');
   });
 });

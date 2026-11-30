@@ -14,6 +14,12 @@ export interface SampledModel {
   targets: Float32Array;
   /** Normal da superfície em cada ponto, para iluminar a nuvem. */
   normals: Float32Array;
+  /**
+   * Forma viva: `targets` não guarda posições, e sim parâmetros (peça,
+   * ângulo, deslocamento, semente) que o shader transforma em posição a cada
+   * quadro. Usado pelo núcleo neural.
+   */
+  procedural?: boolean;
 }
 
 /** PRNG determinístico, para o modelo sair igual em todo carregamento. */
@@ -130,10 +136,12 @@ function beam(a: THREE.Vector3, b: THREE.Vector3, radius: number, sides = 6): TH
   return g;
 }
 
-export type ShapeId = 'brain' | 'network' | 'chip' | 'eye' | 'letters';
+export type ShapeId = 'core' | 'brain' | 'network' | 'chip' | 'eye' | 'letters';
+export type MeshShapeId = Exclude<ShapeId, 'core'>;
 
 /** Ordem em que o modelo alterna sozinho. */
 export const SHAPES: Array<{ id: ShapeId; label: string }> = [
+  { id: 'core', label: 'Núcleo' },
   { id: 'brain', label: 'Cérebro' },
   { id: 'network', label: 'Rede neural' },
   { id: 'chip', label: 'Chip' },
@@ -316,7 +324,7 @@ function letters(): THREE.BufferGeometry {
 }
 
 /** Formas geradas no código, para não depender de nenhum arquivo. */
-export function buildShape(id: ShapeId): THREE.BufferGeometry {
+export function buildShape(id: MeshShapeId): THREE.BufferGeometry {
   switch (id) {
     case 'brain':
       return brain();
@@ -336,11 +344,66 @@ const cache = new Map<ShapeId, SampledModel>();
 /** Amostra a forma uma vez só; as próximas trocas reaproveitam. */
 export function sampledShape(id: ShapeId): SampledModel {
   let model = cache.get(id);
+  if (!model && id === 'core') {
+    model = coreParams();
+    cache.set(id, model);
+  }
   if (!model) {
-    const geometry = buildShape(id);
+    const geometry = buildShape(id as MeshShapeId);
     model = sampleGeometry(geometry);
     geometry.dispose();
     cache.set(id, model);
   }
   return model;
+}
+
+/* ───────────── Núcleo neural ───────────── */
+
+/** Peças do núcleo, na mesma ordem que `coreTarget` no shader espera. */
+export const CORE_RIBBONS = 13;
+export const CORE_RING_RADII = [0.92, 1.18, 1.44, 2.38];
+export const CORE_PART = {
+  ring: CORE_RIBBONS, // 13..16
+  sphere: CORE_RIBBONS + CORE_RING_RADII.length, // 17
+  dust: CORE_RIBBONS + CORE_RING_RADII.length + 1, // 18
+} as const;
+
+/**
+ * Parâmetros da esfera de raciocínio: 13 fitas de plasma, 4 anéis, a esfera
+ * central e poeira em volta. RGBA = (peça, ângulo, deslocamento, semente).
+ */
+export function coreParams(count = PARTICLE_COUNT, random: () => number = mulberry32(21)): SampledModel {
+  const targets = new Float32Array(count * 4);
+  const sphere = Math.round(count * 0.16);
+  const dust = Math.round(count * 0.05);
+  const rings = Math.round(count * 0.14);
+  const ribbons = count - sphere - dust - rings;
+  const ringTotal = CORE_RING_RADII.reduce((a, b) => a + b, 0);
+  const ringEnds = CORE_RING_RADII.map((_, k) =>
+    Math.round((rings * CORE_RING_RADII.slice(0, k + 1).reduce((a, b) => a + b, 0)) / ringTotal),
+  );
+
+  for (let i = 0; i < count; i++) {
+    let part: number;
+    let a = random() * Math.PI * 2;
+    let b = random();
+    if (i < ribbons) {
+      part = i % CORE_RIBBONS;
+    } else if (i < ribbons + rings) {
+      const k = i - ribbons;
+      part = CORE_PART.ring + ringEnds.findIndex((end) => k < end);
+    } else if (i < ribbons + rings + sphere) {
+      part = CORE_PART.sphere;
+      b = random() * 2 - 1; // cos do ângulo polar: distribui por área
+    } else {
+      part = CORE_PART.dust;
+      b = 1.8 + random() * 2.0; // raio da poeira
+      a = random() * Math.PI * 2;
+    }
+    targets[i * 4] = part;
+    targets[i * 4 + 1] = a;
+    targets[i * 4 + 2] = b;
+    targets[i * 4 + 3] = random();
+  }
+  return { targets, normals: new Float32Array(count * 3), procedural: true };
 }

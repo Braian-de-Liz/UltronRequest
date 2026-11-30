@@ -1,8 +1,90 @@
 /**
  * Shaders da nuvem de partículas. A simulação roda inteira na GPU
  * (GPUComputationRenderer): uma textura guarda a posição de cada partícula,
- * outra a velocidade, e `tTarget` a forma original para onde elas voltam.
+ * outra a velocidade, e `tTarget` a forma para onde elas voltam.
+ *
+ * Formas comuns guardam a posição alvo em `tTarget`. O núcleo neural é vivo:
+ * `tTarget` guarda parâmetros e `coreTarget` calcula o alvo a cada quadro,
+ * com as mesmas equações das fitas do NeuralCoreScene.
  */
+import { CORE_PART, CORE_RIBBONS, CORE_RING_RADII } from './sampling';
+
+const f = (n: number) => n.toFixed(4);
+
+/** Alvo do núcleo neural no instante `t`. Compartilhado pela física e pelo desenho. */
+const CORE_GLSL = /* glsl */ `
+  const float CORE_SCALE = 0.66;
+  const float CORE_SPEED = 0.85;
+  const float CORE_TURB = 0.24;
+
+  float h1(float n) { return fract(sin(n * 91.345) * 47453.5453); }
+  vec3 jitter(float s) {
+    return vec3(h1(s * 1.31 + 0.1), h1(s * 2.73 + 0.2), h1(s * 3.97 + 0.3)) * 2.0 - 1.0;
+  }
+  mat3 rotX(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
+  mat3 rotY(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
+  mat3 rotZ(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0); }
+
+  // kind: 0 fita primária, 1 fita secundária, 2 anel, 3 esfera, 4 poeira.
+  vec3 coreTarget(vec4 p, float t, out vec3 n, out float kind) {
+    float part = p.x;
+    float a = p.y;
+    float b = p.z;
+    float seed = p.w;
+
+    if (part < ${f(CORE_RIBBONS - 0.5)}) {
+      float i = floor(part + 0.5);
+      float base = 1.55 + mod(i, 5.0) * 0.16;
+      float fA = 2.0 + mod(i, 4.0);
+      float fB = 3.0 + mod(i + 2.0, 5.0);
+      float phase = i * 6.2831853 / ${f(CORE_RIBBONS)};
+      float tiltX = (i / ${f(CORE_RIBBONS)} - 0.5) * 0.95;
+      float tiltY = (mod(i, 5.0) - 2.0) * 0.24;
+      float sm = 0.65 + mod(i, 4.0) * 0.22;
+      float wt = t * CORE_SPEED * sm;
+      float r = base + (sin(a * fA + wt + phase) * 0.55 + cos(a * fB - wt * 1.35 + phase) * 0.45) * CORE_TURB;
+      float z = sin(a * 2.0 + wt * 0.9 + phase) * CORE_TURB * 1.15;
+      vec3 q = vec3(cos(a) * r, sin(a) * r, z) + jitter(seed * 17.0 + a) * 0.035 * b;
+      q = rotX(tiltX + sin(t * 0.4 + phase) * 0.18) * rotY(tiltY) * rotZ(t * 0.14 * CORE_SPEED * sm) * q;
+      n = normalize(q);
+      kind = mod(i, 3.0) == 1.0 ? 1.0 : 0.0;
+      return q * CORE_SCALE;
+    }
+
+    if (part < ${f(CORE_PART.sphere - 0.5)}) {
+      float k = floor(part - ${f(CORE_PART.ring)} + 0.5);
+      float R = k < 0.5 ? ${f(CORE_RING_RADII[0])} * (1.0 + sin(t * 2.0) * 0.02)
+        : k < 1.5 ? ${f(CORE_RING_RADII[1])}
+        : k < 2.5 ? ${f(CORE_RING_RADII[2])}
+        : ${f(CORE_RING_RADII[3])};
+      float ang = a + (k > 1.5 && k < 2.5 ? -t * 0.2 : t * 0.03);
+      vec3 q = vec3(cos(ang) * R, sin(ang) * R, 0.0) + jitter(seed * 23.0) * 0.012;
+      n = vec3(cos(ang), sin(ang), 0.0);
+      kind = 2.0;
+      return q * CORE_SCALE;
+    }
+
+    if (part < ${f(CORE_PART.dust - 0.5)}) {
+      // Esfera central respirando, com a superfície girando devagar.
+      float breath = 1.0 + sin(t * (2.2 + CORE_SPEED)) * 0.055;
+      float s = sqrt(max(0.0, 1.0 - b * b));
+      float ang = a + t * 0.12;
+      vec3 dir = vec3(s * cos(ang), b, s * sin(ang));
+      n = dir;
+      kind = 3.0;
+      return dir * 0.78 * breath * CORE_SCALE;
+    }
+
+    // Poeira estelar girando em volta.
+    float u = seed * 2.0 - 1.0;
+    float s = sqrt(max(0.0, 1.0 - u * u));
+    vec3 q = vec3(s * cos(a), s * sin(a), u * 0.7) * b;
+    q = rotZ(t * 0.02) * rotY(t * 0.05 * CORE_SPEED) * q;
+    n = normalize(q);
+    kind = 4.0;
+    return q * CORE_SCALE;
+  }
+`;
 
 /** Velocidade: mola até o alvo + empurrão do cursor + amortecimento. */
 export const VELOCITY_SHADER = /* glsl */ `
@@ -14,6 +96,10 @@ export const VELOCITY_SHADER = /* glsl */ `
   uniform float uActive;
   uniform float uDelta;
   uniform float uKick;
+  uniform float uTime;
+  uniform float uProcedural;
+
+  ${CORE_GLSL}
 
   vec3 hash3(vec2 p) {
     vec3 q = vec3(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)), dot(p, vec2(419.2, 371.9)));
@@ -27,9 +113,21 @@ export const VELOCITY_SHADER = /* glsl */ `
     vec4 target = texture2D(tTarget, uv);
     float seed = target.w;
 
+    // Alvo e a velocidade do próprio alvo (zero nas formas paradas). Seguir a
+    // velocidade do alvo deixa as fitas vivas sem as partículas ficarem para trás.
+    vec3 goal = target.xyz;
+    vec3 goalVel = vec3(0.0);
+    if (uProcedural > 0.5) {
+      vec3 n0;
+      float k0;
+      goal = coreTarget(target, uTime, n0, k0);
+      vec3 ahead = coreTarget(target, uTime + 0.02, n0, k0);
+      goalVel = (ahead - goal) / 0.02;
+    }
+
     // Mola: cada partícula tem rigidez própria, então a volta não é em bloco.
     float stiffness = mix(5.0, 13.0, seed);
-    vec3 acc = (target.xyz - pos) * stiffness;
+    vec3 acc = (goal - pos) * stiffness;
 
     // Cursor: um raio saindo da câmera. Empurra para longe do raio, com um
     // leve giro em volta dele e um pouco para o fundo.
@@ -51,7 +149,7 @@ export const VELOCITY_SHADER = /* glsl */ `
 
     vel += acc * uDelta;
     // Um pouco abaixo do amortecimento crítico: volta suave, quase sem quicar.
-    vel *= exp(-uDelta * 1.8 * sqrt(stiffness));
+    vel = goalVel + (vel - goalVel) * exp(-uDelta * 1.8 * sqrt(stiffness));
     gl_FragColor = vec4(vel, 1.0);
   }
 `;
@@ -75,42 +173,69 @@ export const POINTS_VERTEX = /* glsl */ `
   uniform float uSize;
   uniform float uScale;
   uniform float uCalm;
+  uniform float uTime;
+  uniform float uProcedural;
+  uniform float uCoreMix;
+  uniform vec3 uBase;
+  uniform vec3 uHot;
   attribute vec2 reference;
   attribute vec3 aNormal;
-  varying float vDisp;
-  varying float vLight;
+  varying vec3 vColor;
+
+  ${CORE_GLSL}
 
   void main() {
     vec3 pos = texture2D(tPosition, reference).xyz;
     vec4 target = texture2D(tTarget, reference);
+
+    vec3 normal = aNormal;
+    vec3 goal = target.xyz;
+    float kind = 0.0;
+    vec3 coreN;
+    vec3 coreGoal = coreTarget(target, uTime, coreN, kind);
+    if (uProcedural > 0.5) {
+      goal = coreGoal;
+      normal = coreN;
+    }
+
     // Durante a troca de forma a nuvem toda está fora do lugar; ali o
     // vermelho fica guardado para o cursor.
-    vDisp = clamp(length(pos - target.xyz) * 2.2, 0.0, 1.0) * (1.0 - uCalm);
+    float disp = clamp(length(pos - goal) * 2.2, 0.0, 1.0) * (1.0 - uCalm);
 
-    vec3 n = normalize(normalMatrix * aNormal);
+    vec3 n = normalize(normalMatrix * normal);
     vec3 light = normalize(vec3(0.45, 0.75, 0.55));
     // Luz difusa + contorno, para a forma ler em 3D mesmo sendo pontos.
     float diffuse = max(dot(n, light), 0.0);
     float rim = pow(1.0 - abs(n.z), 2.0);
-    vLight = 0.22 + 0.7 * diffuse + 0.35 * rim;
+    float lit = 0.22 + 0.7 * diffuse + 0.35 * rim;
+
+    // Cores do núcleo: as mesmas do NeuralCoreScene em repouso.
+    vec3 core = kind < 0.5 ? vec3(1.0, 0.26, 0.26)
+      : kind < 1.5 ? vec3(0.78, 0.1, 0.13)
+      : kind < 2.5 ? vec3(1.0, 0.58, 0.58) * 0.55
+      : kind < 3.5 ? vec3(0.62, 0.08, 0.1) * (0.7 + 0.9 * rim)
+      : vec3(1.0, 0.3, 0.3) * 0.5;
+    core *= kind < 2.5 ? 0.8 + 0.35 * diffuse : 1.0;
+
+    vec3 base = mix(uBase * lit, core, uCoreMix);
+    vec3 hot = mix(uHot, vec3(1.0, 0.86, 0.82), uCoreMix);
+    vColor = mix(base, hot, smoothstep(0.08, 0.85, disp));
 
     vec4 mv = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mv;
-    float size = uSize * (0.75 + 0.5 * target.w) * (1.0 + vDisp * 0.8);
+    float size = uSize * (0.75 + 0.5 * target.w) * (1.0 + disp * 0.8);
+    // Poeira do núcleo menor, para não competir com as fitas.
+    if (uProcedural > 0.5 && kind > 3.5) size *= 0.65;
     gl_PointSize = size * uScale / max(0.001, -mv.z);
   }
 `;
 
 export const POINTS_FRAGMENT = /* glsl */ `
-  uniform vec3 uBase;
-  uniform vec3 uHot;
-  varying float vDisp;
-  varying float vLight;
+  varying vec3 vColor;
 
   void main() {
     vec2 c = gl_PointCoord - 0.5;
     if (dot(c, c) > 0.25) discard;
-    vec3 color = mix(uBase * vLight, uHot, smoothstep(0.08, 0.85, vDisp));
-    gl_FragColor = vec4(color, 1.0);
+    gl_FragColor = vec4(vColor, 1.0);
   }
 `;
