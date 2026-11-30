@@ -138,6 +138,15 @@ describe('ULTRON Neural HUD (App)', () => {
     ).toBeInTheDocument();
   });
 
+  it('opens the particle model tab and explains when WebGL 2 is missing', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: 'Modelo' }));
+    expect(screen.getByTestId('particle-model')).toBeInTheDocument();
+    expect(screen.getByText('WebGL 2 indisponível')).toBeInTheDocument();
+  });
+
   it('toggles Push-to-Talk recording state on the 3D neural core', async () => {
     const user = userEvent.setup();
     render(<App />);

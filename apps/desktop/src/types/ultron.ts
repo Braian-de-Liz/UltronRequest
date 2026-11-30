@@ -17,7 +17,7 @@ export type ProviderId = 'claude-code' | 'kiro-acp' | 'native-engine';
 
 export type VoiceState = 'idle' | 'recording' | 'transcribing';
 
-export type ActiveView = 'hud' | 'graph' | 'monitor';
+export type ActiveView = 'hud' | 'graph' | 'model' | 'monitor';
 
 export interface ProviderInfo {
   id: ProviderId;

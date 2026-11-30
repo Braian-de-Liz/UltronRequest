@@ -1334,3 +1334,91 @@ button {
   z-index: 100;
   pointer-events: none;
 }
+
+/* ───────────── Particle model ───────────── */
+
+.particle-model {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.particle-canvas {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.particle-canvas canvas {
+  display: block;
+}
+
+.particle-head {
+  z-index: 1;
+}
+
+.particle-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.particle-controls {
+  position: absolute;
+  left: 32px;
+  bottom: 28px;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.particle-controls .chip {
+  background: rgba(10, 9, 9, 0.6);
+  backdrop-filter: blur(6px);
+}
+
+.chip--active {
+  color: var(--text);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.chip--file {
+  position: relative;
+  cursor: pointer;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip--file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.chip--file:focus-within {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+.particle-error {
+  position: absolute;
+  left: 32px;
+  bottom: 70px;
+  z-index: 1;
+  max-width: 420px;
+  font-size: 12px;
+  color: var(--accent-strong);
+}
+
+@media (max-width: 720px) {
+  .particle-controls,
+  .particle-error {
+    left: 16px;
+  }
+}

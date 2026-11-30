@@ -1,0 +1,307 @@
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import * as THREE from 'three';
+import { GPUComputationRenderer } from 'three/examples/jsm/misc/GPUComputationRenderer.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+import {
+  PARTICLE_COUNT,
+  SHAPES,
+  SIM_SIZE,
+  buildShape,
+  geometryFromObject,
+  sampleGeometry,
+  type SampledModel,
+  type ShapeId,
+} from '../effects/particleModel/sampling';
+import {
+  POINTS_FRAGMENT,
+  POINTS_VERTEX,
+  POSITION_SHADER,
+  VELOCITY_SHADER,
+} from '../effects/particleModel/shaders';
+
+function canCreateWebGL2(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    return Boolean(document.createElement('canvas').getContext('webgl2'));
+  } catch {
+    return false;
+  }
+}
+
+/** Controle que a cena expõe para a interface trocar o modelo. */
+interface SceneHandle {
+  setModel: (model: SampledModel) => void;
+}
+
+const COUNT_LABEL = PARTICLE_COUNT.toLocaleString('pt-BR');
+
+export function ParticleModel() {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const handleRef = useRef<SceneHandle | null>(null);
+  const [shape, setShape] = useState<ShapeId | 'file'>('knot');
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [supported] = useState(canCreateWebGL2);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !supported) return;
+
+    const size = () => ({
+      width: Math.max(container.clientWidth, 200),
+      height: Math.max(container.clientHeight, 200),
+    });
+    const initial = size();
+
+    const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(initial.width, initial.height);
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(40, initial.width / initial.height, 0.1, 100);
+    camera.position.set(0, 0, 6.2);
+
+    // ── Simulação na GPU ──────────────────────────────────────────────
+    const gpu = new GPUComputationRenderer(SIM_SIZE, SIM_SIZE, renderer);
+    const pos0 = gpu.createTexture();
+    const vel0 = gpu.createTexture();
+    const targetTexture = new THREE.DataTexture(
+      new Float32Array(PARTICLE_COUNT * 4),
+      SIM_SIZE,
+      SIM_SIZE,
+      THREE.RGBAFormat,
+      THREE.FloatType,
+    );
+
+    // Entrada: as partículas começam espalhadas numa casca e se juntam.
+    const start = pos0.image.data as Float32Array;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const u = Math.random() * 2 - 1;
+      const a = Math.random() * Math.PI * 2;
+      const r = 5 + Math.random() * 4;
+      const s = Math.sqrt(1 - u * u);
+      start[i * 4] = Math.cos(a) * s * r;
+      start[i * 4 + 1] = u * r;
+      start[i * 4 + 2] = Math.sin(a) * s * r;
+      start[i * 4 + 3] = 1;
+    }
+
+    const velVar = gpu.addVariable('textureVelocity', VELOCITY_SHADER, vel0);
+    const posVar = gpu.addVariable('texturePosition', POSITION_SHADER, pos0);
+    gpu.setVariableDependencies(velVar, [velVar, posVar]);
+    gpu.setVariableDependencies(posVar, [velVar, posVar]);
+
+    const velUniforms = velVar.material.uniforms;
+    velUniforms.tTarget = { value: targetTexture };
+    velUniforms.uRayOrigin = { value: new THREE.Vector3(0, 0, 100) };
+    velUniforms.uRayDir = { value: new THREE.Vector3(0, 0, -1) };
+    velUniforms.uRadius = { value: 0.45 };
+    velUniforms.uStrength = { value: 45 };
+    velUniforms.uActive = { value: 0 };
+    velUniforms.uDelta = { value: 0 };
+    posVar.material.uniforms.uDelta = { value: 0 };
+
+    const initError = gpu.init();
+    if (initError) {
+      setError(`Este dispositivo não suporta a simulação na GPU (${initError}).`);
+      renderer.dispose();
+      container.removeChild(renderer.domElement);
+      return;
+    }
+
+    // ── Pontos ────────────────────────────────────────────────────────
+    const geometry = new THREE.BufferGeometry();
+    const reference = new Float32Array(PARTICLE_COUNT * 2);
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      reference[i * 2] = ((i % SIM_SIZE) + 0.5) / SIM_SIZE;
+      reference[i * 2 + 1] = (Math.floor(i / SIM_SIZE) + 0.5) / SIM_SIZE;
+    }
+    // A posição real vem da textura; este atributo só define a contagem.
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(PARTICLE_COUNT * 3), 3));
+    geometry.setAttribute('reference', new THREE.BufferAttribute(reference, 2));
+    const normalAttr = new THREE.BufferAttribute(new Float32Array(PARTICLE_COUNT * 3), 3);
+    geometry.setAttribute('aNormal', normalAttr);
+
+    const material = new THREE.ShaderMaterial({
+      vertexShader: POINTS_VERTEX,
+      fragmentShader: POINTS_FRAGMENT,
+      uniforms: {
+        tPosition: { value: null },
+        tTarget: { value: targetTexture },
+        uSize: { value: 0.0115 },
+        uScale: { value: 1 },
+        uBase: { value: new THREE.Color(0xf1e9e6) },
+        uHot: { value: new THREE.Color(0xf2555a) },
+      },
+    });
+    const points = new THREE.Points(geometry, material);
+    points.frustumCulled = false;
+    scene.add(points);
+
+    const setScale = (height: number) => {
+      const fov = THREE.MathUtils.degToRad(camera.fov);
+      material.uniforms.uScale.value = (height / (2 * Math.tan(fov / 2))) * renderer.getPixelRatio();
+    };
+    setScale(initial.height);
+
+    handleRef.current = {
+      setModel: ({ targets, normals }) => {
+        (targetTexture.image.data as Float32Array).set(targets);
+        targetTexture.needsUpdate = true;
+        normalAttr.array.set(normals);
+        normalAttr.needsUpdate = true;
+      },
+    };
+    handleRef.current.setModel(sampleGeometry(buildShape('knot')));
+
+    // ── Cursor ────────────────────────────────────────────────────────
+    const ndc = new THREE.Vector2();
+    const raycaster = new THREE.Raycaster();
+    const localRay = new THREE.Ray();
+    const inverse = new THREE.Matrix4();
+    let pointerInside = false;
+    let active = 0;
+    const tilt = { x: 0, y: 0 };
+
+    const onMove = (e: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      pointerInside = true;
+    };
+    const onLeave = () => {
+      pointerInside = false;
+    };
+    container.addEventListener('pointermove', onMove);
+    container.addEventListener('pointerdown', onMove);
+    container.addEventListener('pointerleave', onLeave);
+
+    const onResize = () => {
+      const { width, height } = size();
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+      setScale(height);
+    };
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+    observer?.observe(container);
+
+    // ── Laço ──────────────────────────────────────────────────────────
+    const clock = new THREE.Clock();
+    let raf = 0;
+    const frame = () => {
+      raf = requestAnimationFrame(frame);
+      const dt = Math.min(clock.getDelta(), 1 / 30);
+      const t = clock.elapsedTime;
+
+      // Giro lento + inclinação seguindo o cursor.
+      tilt.x += ((pointerInside ? ndc.y * 0.25 : 0) - tilt.x) * 0.03;
+      tilt.y += ((pointerInside ? ndc.x * 0.35 : 0) - tilt.y) * 0.03;
+      points.rotation.set(-tilt.x + Math.sin(t * 0.2) * 0.08, t * 0.12 + tilt.y, 0);
+      points.updateMatrixWorld();
+
+      // Raio do cursor no espaço do modelo.
+      raycaster.setFromCamera(ndc, camera);
+      inverse.copy(points.matrixWorld).invert();
+      localRay.copy(raycaster.ray).applyMatrix4(inverse);
+      localRay.direction.normalize();
+      active += ((pointerInside ? 1 : 0) - active) * (pointerInside ? 0.25 : 0.06);
+      velUniforms.uRayOrigin.value.copy(localRay.origin);
+      velUniforms.uRayDir.value.copy(localRay.direction);
+      velUniforms.uActive.value = active;
+      velUniforms.uDelta.value = dt;
+      posVar.material.uniforms.uDelta.value = dt;
+
+      gpu.compute();
+      material.uniforms.tPosition.value = gpu.getCurrentRenderTarget(posVar).texture;
+      renderer.render(scene, camera);
+    };
+    frame();
+
+    return () => {
+      cancelAnimationFrame(raf);
+      observer?.disconnect();
+      container.removeEventListener('pointermove', onMove);
+      container.removeEventListener('pointerdown', onMove);
+      container.removeEventListener('pointerleave', onLeave);
+      handleRef.current = null;
+      gpu.dispose();
+      targetTexture.dispose();
+      geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
+    };
+  }, [supported]);
+
+  const pickShape = (id: ShapeId) => {
+    setShape(id);
+    setFileName(null);
+    setError(null);
+    handleRef.current?.setModel(sampleGeometry(buildShape(id)));
+  };
+
+  const loadFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const gltf = await new GLTFLoader().parseAsync(await file.arrayBuffer(), '');
+      const geometry = geometryFromObject(gltf.scene);
+      if (!geometry) throw new Error('o arquivo não tem malhas');
+      handleRef.current?.setModel(sampleGeometry(geometry));
+      geometry.dispose();
+      setShape('file');
+      setFileName(file.name);
+      setError(null);
+    } catch (err) {
+      setError(`Não deu para ler ${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  return (
+    <section className="particle-model" data-testid="particle-model">
+      <div ref={containerRef} className="particle-canvas" />
+
+      <header className="graph-head particle-head">
+        <div>
+          <h2>Modelo de partículas</h2>
+          <p className="particle-sub">{COUNT_LABEL} pontos simulados na GPU</p>
+        </div>
+      </header>
+
+      {supported ? (
+        <div className="particle-controls">
+          {SHAPES.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={`chip ${shape === s.id ? 'chip--active' : ''}`}
+              aria-pressed={shape === s.id}
+              onClick={() => pickShape(s.id)}
+            >
+              {s.label}
+            </button>
+          ))}
+          <label className={`chip chip--file ${shape === 'file' ? 'chip--active' : ''}`}>
+            {fileName ?? 'Abrir .glb'}
+            <input type="file" accept=".glb,model/gltf-binary" onChange={loadFile} />
+          </label>
+        </div>
+      ) : (
+        <div className="empty-state">
+          <p className="empty-title">WebGL 2 indisponível</p>
+          <p>O modelo de partículas precisa de WebGL 2 para simular na GPU.</p>
+        </div>
+      )}
+
+      {error && (
+        <p className="particle-error" role="alert">
+          {error}
+        </p>
+      )}
+      {supported && <p className="graph-hint">Passe o cursor sobre o modelo para espalhar as partículas</p>}
+    </section>
+  );
+}
