@@ -71,6 +71,15 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 | Motor Nativo | `ANTHROPIC_API_KEY`, ou `ULTRON_NATIVE_API=ollama` + `ULTRON_NATIVE_MODEL` (+ `ULTRON_NATIVE_BASE_URL`) |
 | Memória | `ULTRON_VAULT` apontando para um vault Markdown/Obsidian |
 | Voz | `whisper-cli` + `ULTRON_WHISPER_MODEL` para ouvir; `espeak-ng`/`say`/SAPI para falar |
+| Operar janelas | Linux/X11: `wmctrl`, `xdotool` e acessibilidade (`python3-pyatspi`; `ULTRON_ATSPI_PYTHON` se o Python padrão não tiver); Windows: UI Automation; macOS: System Events. Digitar e clicar sempre pedem aprovação |
+
+Para conferir com um modelo de verdade (fora da suíte normal):
+
+```bash
+ANTHROPIC_API_KEY=... cargo test -p ultron-app --test live native -- --ignored --nocapture
+cargo build -p ultron-security --bin ultron-hook
+cargo test -p ultron-app --test live claude -- --ignored --nocapture   # CLI `claude` logado
+```
 
 A chave de API nunca vai para o `config.json`: ele guarda só o nome da
 variável (`api_key_env`). O que estiver faltando aparece nas Configurações,
