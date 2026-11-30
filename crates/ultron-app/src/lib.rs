@@ -5,6 +5,7 @@
 //! provedor HTTP e ferramentas reais, aprovação pela interface, memória do
 //! vault no contexto, operador de sistema e voz. Não depende de Tauri.
 
+pub mod acp_policy;
 mod app;
 mod approval_server;
 mod approvals;

@@ -13,7 +13,7 @@ export type AutonomyProfile =
 
 export type RiskLevel = 'L0' | 'L1' | 'L2' | 'L3';
 
-export type ProviderId = 'claude-code' | 'kiro-acp' | 'native-engine';
+export type ProviderId = 'claude-code' | 'kiro-acp' | 'antigravity-acp' | 'native-engine';
 
 export type VoiceState = 'idle' | 'recording' | 'transcribing';
 

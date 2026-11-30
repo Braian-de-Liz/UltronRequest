@@ -23,6 +23,14 @@ export const DEFAULT_PROVIDERS: ProviderInfo[] = [
     capabilities: ['streaming', 'session_resume', 'permission_requests', 'mcp_support'],
   },
   {
+    id: 'antigravity-acp',
+    name: 'Antigravity',
+    protocol: 'ACP JSON-RPC',
+    mode: 'managed',
+    status: 'online',
+    capabilities: ['streaming', 'session_resume', 'permission_requests'],
+  },
+  {
     id: 'native-engine',
     name: 'Native Engine',
     protocol: 'Native SSE',
@@ -204,7 +212,7 @@ export function buildSimulatedResponse(prompt: string, providerId: ProviderId): 
     };
   }
 
-  const who = providerId === 'kiro-acp' || lower.includes('kiro') ? 'kiro-acp' : providerId;
+  const who = lower.includes('kiro') ? 'kiro-acp' : lower.includes('antigravity') ? 'antigravity-acp' : providerId;
   return {
     chunks: [
       `[Simulação · ${who}] `,

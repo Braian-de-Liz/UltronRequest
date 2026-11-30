@@ -22,6 +22,7 @@ pub struct AppConfig {
     pub vault_root: Option<PathBuf>,
     pub claude: ClaudeSettings,
     pub kiro: KiroSettings,
+    pub antigravity: AntigravitySettings,
     pub native: Option<NativeSettings>,
     pub voice: VoiceSettings,
 }
@@ -35,6 +36,7 @@ impl Default for AppConfig {
             vault_root: None,
             claude: ClaudeSettings::default(),
             kiro: KiroSettings::default(),
+            antigravity: AntigravitySettings::default(),
             native: None,
             voice: VoiceSettings::default(),
         }
@@ -75,7 +77,29 @@ impl Default for ClaudeSettings {
 pub struct KiroSettings {
     pub enabled: bool,
     pub binary: Option<PathBuf>,
+    /// Argumentos do processo. Vazio: `acp`.
     pub args: Vec<String>,
+}
+
+/// Antigravity CLI (`agy acp`, versão 1.5 ou mais nova).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AntigravitySettings {
+    pub enabled: bool,
+    /// Binário. Padrão: `agy` no PATH.
+    pub binary: Option<PathBuf>,
+    /// Argumentos do processo. Vazio: `acp`.
+    pub args: Vec<String>,
+}
+
+impl Default for AntigravitySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            binary: None,
+            args: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,7 +164,8 @@ impl AppConfig {
 
     /// Variáveis aceitas:
     /// `ULTRON_PROJECT_ROOT`, `ULTRON_PROJECT_NAME`, `ULTRON_VAULT`,
-    /// `ULTRON_CLAUDE_BIN`, `ULTRON_HOOK_BIN`, `ULTRON_NATIVE_API`
+    /// `ULTRON_CLAUDE_BIN`, `ULTRON_HOOK_BIN`, `ULTRON_KIRO_BIN` (liga o Kiro),
+    /// `ULTRON_AGY_BIN`, `ULTRON_NATIVE_API`
     /// (`anthropic`|`openai_compatible`), `ULTRON_NATIVE_MODEL`,
     /// `ULTRON_NATIVE_BASE_URL`, `ULTRON_NATIVE_KEY_ENV`, `ULTRON_STT_CMD` e
     /// `ULTRON_TTS_CMD` (JSON com a lista de argumentos). Sem configuração
@@ -161,6 +186,13 @@ impl AppConfig {
         }
         if let Some(v) = non_empty("ULTRON_HOOK_BIN") {
             self.claude.hook_executable = Some(PathBuf::from(v));
+        }
+        if let Some(v) = non_empty("ULTRON_KIRO_BIN") {
+            self.kiro.enabled = true;
+            self.kiro.binary = Some(PathBuf::from(v));
+        }
+        if let Some(v) = non_empty("ULTRON_AGY_BIN") {
+            self.antigravity.binary = Some(PathBuf::from(v));
         }
         if let Some(v) = non_empty("ULTRON_STT_CMD")
             && let Ok(cmd) = serde_json::from_str(&v)
@@ -262,5 +294,33 @@ mod tests {
         assert_eq!(ok.profile, AutonomyProfile::Observer);
         assert_eq!(ok.voice.tts_command.unwrap()[1], "{text}");
         assert!(serde_json::from_str::<AppConfig>(r#"{"api_key":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn agentes_acp_por_arquivo_e_por_variavel() {
+        let defaults = AppConfig::default();
+        assert!(
+            defaults.antigravity.enabled,
+            "Antigravity é procurado por padrão"
+        );
+        assert!(!defaults.kiro.enabled, "Kiro só quando pedido");
+
+        let off: AppConfig = serde_json::from_str(r#"{"antigravity":{"enabled":false}}"#).unwrap();
+        assert!(!off.antigravity.enabled);
+
+        let mut config = AppConfig::default();
+        config.apply_env(env(&[
+            ("ULTRON_AGY_BIN", "/opt/agy/bin/agy"),
+            ("ULTRON_KIRO_BIN", "/opt/kiro/kiro-cli"),
+        ]));
+        assert_eq!(
+            config.antigravity.binary.as_deref(),
+            Some(Path::new("/opt/agy/bin/agy"))
+        );
+        assert!(config.kiro.enabled);
+        assert_eq!(
+            config.kiro.binary.as_deref(),
+            Some(Path::new("/opt/kiro/kiro-cli"))
+        );
     }
 }

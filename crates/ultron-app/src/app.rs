@@ -16,14 +16,15 @@ use ultron_core::{
 use ultron_desktop::NativeOsOperator;
 use ultron_events::{Subscriber, types};
 use ultron_providers::{
-    CLAUDE_CODE_ID, ClaudeCodeConfig, ClaudeCodeProvider, HttpLlmConfig, HttpLlmProvider,
-    KIRO_ACP_ID, KiroAcpConfig, KiroAcpProvider,
+    AcpConfig, AcpProvider, CLAUDE_CODE_ID, ClaudeCodeConfig, ClaudeCodeProvider, HttpLlmConfig,
+    HttpLlmProvider,
 };
 use ultron_security::{
     AutonomyProfile, JsonlAudit, PolicyConfig, PolicyEngine, RiskLevel, ToolRule,
 };
 use uuid::Uuid;
 
+use crate::acp_policy::AcpPolicy;
 use crate::approval_server::{ApprovalServer, start_approval_server};
 use crate::approvals::UiApprovalGate;
 use crate::config::{AppConfig, NativeApi};
@@ -51,6 +52,7 @@ const POLICY_AUDIT_FILE: &str = "policy-audit.jsonl";
 const APPROVAL_WAIT_SECS: u64 = 300;
 
 type NativeAudit = JsonlAudit<File>;
+type AcpHandler = Arc<AcpPolicy<NativeAudit>>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -89,6 +91,8 @@ struct Inner {
     stt: Option<CommandStt>,
     tts: Option<Arc<CommandTts>>,
     cli_tools: Vec<String>,
+    /// Políticas dos agentes ACP, para acompanhar a troca de perfil.
+    acp_policies: Vec<AcpHandler>,
 }
 
 impl std::fmt::Debug for UltronApp {
@@ -377,27 +381,66 @@ impl UltronApp {
             }
         }
 
-        // Kiro
-        if config.kiro.enabled {
-            let binary = match &config.kiro.binary {
+        // Agentes ACP: Kiro (`kiro-cli acp`) e Antigravity (`agy acp`).
+        let mut acp_policies: Vec<AcpHandler> = Vec::new();
+        let acp_agents = [
+            (
+                config.kiro.enabled,
+                config.kiro.binary.clone(),
+                "kiro-cli",
+                config.kiro.args.clone(),
+                AcpConfig::kiro as fn(PathBuf) -> AcpConfig,
+            ),
+            (
+                config.antigravity.enabled,
+                config.antigravity.binary.clone(),
+                "agy",
+                config.antigravity.args.clone(),
+                AcpConfig::antigravity as fn(PathBuf) -> AcpConfig,
+            ),
+        ];
+        for (enabled, binary, default_bin, args, make) in acp_agents {
+            if !enabled {
+                continue;
+            }
+            // Caminho explícito é respeitado: se não existe, não cai no PATH.
+            let found = match &binary {
                 Some(p) => which(&p.to_string_lossy()),
-                None => which("kiro-cli"),
+                None => which(default_bin),
             };
-            let (available, detail) = match binary {
-                None => (false, String::from("binário do Kiro não encontrado")),
-                Some(binary) => {
-                    let provider = Arc::new(KiroAcpProvider::new(
-                        KiroAcpConfig::new(binary).with_args(config.kiro.args.clone()),
+            let mut acp = make(found.clone().unwrap_or_else(|| PathBuf::from(default_bin)))
+                .with_working_dir(&root);
+            if !args.is_empty() {
+                acp = acp.with_args(args);
+            }
+            let (id, name) = (acp.id.clone(), acp.name.clone());
+            let (available, detail) = match found {
+                None => (false, format!("`{default_bin}` não encontrado no PATH")),
+                Some(_) => {
+                    let policy = Arc::new(AcpPolicy::new(
+                        core.clone(),
+                        approvals.clone(),
+                        config.profile,
+                        JsonlAudit::open(&data_dir.join(POLICY_AUDIT_FILE))?,
+                        config.project_name.clone(),
+                        root.clone(),
+                        std::time::Duration::from_secs(APPROVAL_WAIT_SECS),
+                    ));
+                    let provider = Arc::new(AcpProvider::new(
+                        acp.with_permission_handler(policy.clone()),
                     ));
                     match core.chat().register_agent(provider).await {
-                        Ok(_) => (true, String::from("ACP negociado")),
+                        Ok(_) => {
+                            acp_policies.push(policy);
+                            (true, String::from("ACP v1 · aprovação pelo Ultron"))
+                        }
                         Err(err) => (false, err.to_string()),
                     }
                 }
             };
             providers.push(ProviderDto {
-                id: KIRO_ACP_ID.to_owned(),
-                name: String::from("Kiro ACP"),
+                id,
+                name,
                 kind: String::from("agent"),
                 available,
                 detail,
@@ -565,6 +608,7 @@ impl UltronApp {
                 stt,
                 tts,
                 cli_tools,
+                acp_policies,
             }),
         })
     }
@@ -622,6 +666,12 @@ impl UltronApp {
         }
         if let Some(path) = &i.claude_policy {
             write_claude_policy(path, profile)?;
+        }
+        for policy in &i.acp_policies {
+            policy.replace_engine(
+                profile,
+                JsonlAudit::open(&i.data_dir.join(POLICY_AUDIT_FILE))?,
+            );
         }
         *i.profile.lock().unwrap_or_else(|e| e.into_inner()) = profile;
         Ok(())

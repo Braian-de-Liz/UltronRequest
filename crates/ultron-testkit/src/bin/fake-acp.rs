@@ -1,310 +1,345 @@
-//! Servidor ACP (Agent Client Protocol) falso para testes determinísticos da Fase 9.
+//! Agente ACP falso (Agent Client Protocol v1) para testes determinísticos.
 //!
-//! Comunica-se em JSON-RPC 2.0 sobre stdin/stdout (uma mensagem por linha).
+//! Fala JSON-RPC 2.0 sobre stdin/stdout, uma mensagem por linha, e é
+//! **estrito**: recusa o que foge da especificação (versão como texto,
+//! `cwd` relativo, `prompt` sem blocos de conteúdo...), para os testes
+//! pegarem qualquer desvio do cliente.
+//!
+//! Opções:
+//! - `--no-load`: não anuncia `loadSession`.
+//! - `--auth-required`: `session/new` falha com "autenticação necessária".
+//! - `--request-permission <kind>`: cada prompt pede permissão para uma
+//!   ferramenta desse tipo antes de agir.
+//! - `--no-reject-option`: o pedido de permissão não oferece opção de recusa.
+//!
+//! Prompts especiais: `cwd` responde a pasta da sessão; `espera` manda um
+//! pedaço e só termina quando chega `session/cancel`; `muito:<n>` manda n
+//! pedaços; `morre` encerra o processo no meio do turno.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 
 use serde_json::{Value, json};
 
 struct Config {
-    streaming: bool,
-    session_resume: bool,
-    mcp_support: bool,
-    permission_tool: Option<String>,
+    load_session: bool,
+    auth_required: bool,
+    permission_kind: Option<String>,
+    reject_option: bool,
 }
 
 fn parse_args() -> Config {
     let mut cfg = Config {
-        streaming: true,
-        session_resume: true,
-        mcp_support: true,
-        permission_tool: None,
+        load_session: true,
+        auth_required: false,
+        permission_kind: None,
+        reject_option: true,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--no-streaming" => cfg.streaming = false,
-            "--no-resume" => cfg.session_resume = false,
-            "--no-mcp" => cfg.mcp_support = false,
-            "--request-permission" => {
-                cfg.permission_tool = args.next();
-            }
+            "--no-load" => cfg.load_session = false,
+            "--auth-required" => cfg.auth_required = true,
+            "--request-permission" => cfg.permission_kind = args.next(),
+            "--no-reject-option" => cfg.reject_option = false,
             _ => {}
         }
     }
     cfg
 }
 
-fn write_json(stdout: &mut io::StdoutLock<'_>, value: &Value) {
-    if let Ok(line) = serde_json::to_string(value) {
-        let _ = writeln!(stdout, "{line}");
-        let _ = stdout.flush();
+struct Out(io::Stdout);
+
+impl Out {
+    fn send(&mut self, value: &Value) {
+        let mut lock = self.0.lock();
+        if let Ok(line) = serde_json::to_string(value) {
+            let _ = writeln!(lock, "{line}");
+            let _ = lock.flush();
+        }
+    }
+    fn result(&mut self, id: &Value, result: Value) {
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+    fn error(&mut self, id: &Value, code: i64, message: &str) {
+        self.send(
+            &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
+        );
+    }
+    fn update(&mut self, session: &str, update: Value) {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": session, "update": update },
+        }));
+    }
+    fn chunk(&mut self, session: &str, text: &str) {
+        self.update(
+            session,
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }),
+        );
     }
 }
 
-fn send_update(stdout: &mut io::StdoutLock<'_>, session_id: &str, update: Value) {
-    write_json(
-        stdout,
-        &json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": session_id,
-                "update": update,
-            }
-        }),
-    );
+struct Session {
+    cwd: String,
+    /// (pergunta, resposta) de cada turno, reenviados no `session/load`.
+    history: Vec<(String, String)>,
 }
 
 fn main() {
     let cfg = parse_args();
     let stdin = io::stdin();
-    let stdout = io::stdout();
     let mut lines = stdin.lock().lines();
-    let mut out = stdout.lock();
-
-    let mut sessions: HashSet<String> = HashSet::new();
-    let mut next_session: u64 = 1;
-    let mut next_server_req: u64 = 9000;
+    let mut out = Out(io::stdout());
+    let mut sessions: HashMap<String, Session> = HashMap::new();
+    let mut next_session = 1u64;
+    let mut next_request = 9000u64;
 
     while let Some(Ok(line)) = lines.next() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+        let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
         let Some(method) = msg.get("method").and_then(Value::as_str) else {
             continue;
         };
-        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        let id = msg.get("id").cloned();
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let session_param = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
 
-        match method {
-            "initialize" => {
-                write_json(
-                    &mut out,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "protocolVersion": "1.0",
-                            "capabilities": {
-                                "streaming": cfg.streaming,
-                                "session_resume": cfg.session_resume,
-                                "interactive_input": true,
-                                "permission_requests": true,
-                                "structured_events": true,
-                                "image_input": false,
-                                "tool_observation": true,
-                                "hooks": false,
-                                "mcp_support": cfg.mcp_support,
-                            }
-                        }
+        match (method, id) {
+            ("initialize", Some(id)) => {
+                if params.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
+                    out.error(&id, -32602, "protocolVersion deve ser o inteiro 1");
+                    continue;
+                }
+                if params.get("clientCapabilities").is_none() {
+                    out.error(&id, -32602, "clientCapabilities ausente");
+                    continue;
+                }
+                out.result(
+                    &id,
+                    json!({
+                        "protocolVersion": 1,
+                        "agentCapabilities": {
+                            "loadSession": cfg.load_session,
+                            "promptCapabilities": { "image": false, "audio": false, "embeddedContext": false },
+                        },
+                        "authMethods": [{ "id": "fake-login", "name": "Login falso" }],
                     }),
                 );
             }
-            "session/new" => {
-                let sid = format!("kiro-sess-{next_session}");
+            ("session/new", Some(id)) => {
+                if cfg.auth_required {
+                    out.error(&id, -32000, "Authentication required");
+                    continue;
+                }
+                let cwd = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !std::path::Path::new(cwd).is_absolute() {
+                    out.error(&id, -32602, "cwd deve ser caminho absoluto");
+                    continue;
+                }
+                if !params.get("mcpServers").is_some_and(Value::is_array) {
+                    out.error(&id, -32602, "mcpServers deve ser uma lista");
+                    continue;
+                }
+                let sid = format!("acp-sess-{next_session}");
                 next_session += 1;
-                sessions.insert(sid.clone());
-                write_json(
-                    &mut out,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "sessionId": sid }
-                    }),
+                sessions.insert(
+                    sid.clone(),
+                    Session {
+                        cwd: cwd.to_owned(),
+                        history: Vec::new(),
+                    },
                 );
+                out.result(&id, json!({ "sessionId": sid }));
             }
-            "session/resume" => {
-                let sid = params
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if sessions.contains(sid) {
-                    write_json(
-                        &mut out,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": { "sessionId": sid }
-                        }),
-                    );
-                } else {
-                    write_json(
-                        &mut out,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "error": { "code": -32004, "message": format!("sessão desconhecida: {sid}") }
-                        }),
-                    );
+            ("session/load", Some(id)) => {
+                if !cfg.load_session {
+                    out.error(&id, -32601, "loadSession não suportado");
+                    continue;
                 }
-            }
-            "session/cancel" => {
-                let sid = params
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if sessions.contains(sid) {
-                    send_update(&mut out, sid, json!({ "type": "cancelled" }));
-                    write_json(
-                        &mut out,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": { "cancelled": true }
-                        }),
+                let Some(session) = sessions.get(&session_param) else {
+                    out.error(
+                        &id,
+                        -32602,
+                        &format!("sessão desconhecida: {session_param}"),
                     );
-                } else {
-                    write_json(
-                        &mut out,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "error": { "code": -32004, "message": format!("sessão desconhecida: {sid}") }
-                        }),
+                    continue;
+                };
+                // O protocolo manda reenviar a conversa antes de responder.
+                for (question, answer) in session.history.clone() {
+                    out.update(
+                        &session_param,
+                        json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": question } }),
                     );
+                    out.chunk(&session_param, &answer);
                 }
+                out.result(&id, Value::Null);
             }
-            "session/prompt" => {
-                let sid = params
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if !sessions.contains(sid) {
-                    write_json(
-                        &mut out,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "error": { "code": -32004, "message": format!("sessão desconhecida: {sid}") }
-                        }),
+            ("session/cancel", None) => {
+                // Sem turno em andamento, não há o que cancelar.
+            }
+            ("session/prompt", Some(id)) => {
+                if !sessions.contains_key(&session_param) {
+                    out.error(
+                        &id,
+                        -32602,
+                        &format!("sessão desconhecida: {session_param}"),
                     );
                     continue;
                 }
-                let text = params
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
+                let Some(blocks) = params.get("prompt").and_then(Value::as_array) else {
+                    out.error(
+                        &id,
+                        -32602,
+                        "prompt deve ser uma lista de blocos de conteúdo",
+                    );
+                    continue;
+                };
+                let text: String = blocks
+                    .iter()
+                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .collect();
+                let sid = session_param.clone();
+                let mut answer = String::new();
+                let mut say = |out: &mut Out, piece: &str| {
+                    answer.push_str(piece);
+                    out.chunk(&sid, piece);
+                };
+                // O cliente ecoa a mensagem do usuário? Não deve virar resposta.
+                out.update(
+                    &sid,
+                    json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": text } }),
+                );
+                out.update(
+                    &sid,
+                    json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "pensando" } }),
+                );
 
-                // Se configurado para pedir permissão, realiza chamada bidirecional
-                // `session/request_permission` ao cliente antes de agir.
-                if let Some(tool) = &cfg.permission_tool {
-                    let req_id = next_server_req;
-                    next_server_req += 1;
-                    let call_id = format!("acp-call-{req_id}");
-                    write_json(
-                        &mut out,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "method": "session/request_permission",
-                            "params": {
-                                "session_id": sid,
-                                "call_id": call_id,
-                                "tool": tool,
-                                "input": { "prompt": text },
-                            }
+                let mut stop = "end_turn";
+                if let Some(kind) = &cfg.permission_kind {
+                    let call_id = format!("call-{next_request}");
+                    out.update(
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": call_id,
+                            "title": format!("ferramenta {kind}"),
+                            "kind": kind,
+                            "status": "pending",
+                            "rawInput": { "prompt": text },
                         }),
                     );
-
-                    // Aguarda a resposta do cliente ACP.
-                    let allowed = if let Some(Ok(resp_line)) = lines.next() {
-                        serde_json::from_str::<Value>(resp_line.trim())
-                            .ok()
-                            .and_then(|v| {
-                                v.get("result")
-                                    .and_then(|r| r.get("decision"))
-                                    .and_then(Value::as_str)
-                                    .map(|d| d == "allow")
-                            })
-                            .unwrap_or(false)
-                    } else {
-                        false
-                    };
-
-                    if allowed {
-                        send_update(
-                            &mut out,
-                            sid,
-                            json!({
-                                "type": "tool_call",
-                                "callId": call_id,
-                                "name": tool,
-                                "input": { "prompt": text },
-                            }),
-                        );
-                        send_update(
-                            &mut out,
-                            sid,
-                            json!({
-                                "type": "tool_call_update",
-                                "callId": call_id,
-                                "output": { "status": "ok" },
-                                "isError": false,
-                            }),
-                        );
-                        send_update(
-                            &mut out,
-                            sid,
-                            json!({
-                                "type": "agent_message_chunk",
-                                "text": format!("permitido:{tool}"),
-                            }),
-                        );
-                    } else {
-                        send_update(
-                            &mut out,
-                            sid,
-                            json!({
-                                "type": "agent_message_chunk",
-                                "text": format!("negado:{tool}"),
-                            }),
+                    let req_id = next_request;
+                    next_request += 1;
+                    let mut options = vec![
+                        json!({ "optionId": "sempre", "name": "Sempre", "kind": "allow_always" }),
+                        json!({ "optionId": "uma-vez", "name": "Permitir", "kind": "allow_once" }),
+                    ];
+                    if cfg.reject_option {
+                        options.push(
+                            json!({ "optionId": "nao", "name": "Recusar", "kind": "reject_once" }),
                         );
                     }
+                    out.send(&json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "method": "session/request_permission",
+                        "params": {
+                            "sessionId": sid,
+                            "toolCall": {
+                                "toolCallId": call_id,
+                                "title": format!("ferramenta {kind}"),
+                                "kind": kind,
+                                "rawInput": { "prompt": text },
+                            },
+                            "options": options,
+                        },
+                    }));
+                    // Espera a resposta (outras mensagens no meio são ignoradas,
+                    // exceto o cancelamento).
+                    let mut outcome = Value::Null;
+                    while let Some(Ok(next)) = lines.next() {
+                        let Ok(reply) = serde_json::from_str::<Value>(next.trim()) else {
+                            continue;
+                        };
+                        if reply.get("id").and_then(Value::as_u64) == Some(req_id) {
+                            outcome = reply
+                                .pointer("/result/outcome")
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                            break;
+                        }
+                    }
+                    match (
+                        outcome.get("outcome").and_then(Value::as_str),
+                        outcome.get("optionId").and_then(Value::as_str),
+                    ) {
+                        (Some("selected"), Some(option)) if option != "nao" => {
+                            out.update(
+                                &sid,
+                                json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed", "rawOutput": { "ok": true } }),
+                            );
+                            say(&mut out, &format!("permitido:{option}"));
+                        }
+                        (Some("selected"), Some(option)) => {
+                            out.update(
+                                &sid,
+                                json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "failed" }),
+                            );
+                            say(&mut out, &format!("negado:{option}"));
+                        }
+                        _ => stop = "cancelled",
+                    }
+                } else if text == "cwd" {
+                    let cwd = sessions
+                        .get(&sid)
+                        .map(|s| s.cwd.clone())
+                        .unwrap_or_default();
+                    say(&mut out, &cwd);
+                } else if text == "espera" {
+                    say(&mut out, "começando");
+                    while let Some(Ok(next)) = lines.next() {
+                        let Ok(m) = serde_json::from_str::<Value>(next.trim()) else {
+                            continue;
+                        };
+                        if m.get("method").and_then(Value::as_str) == Some("session/cancel")
+                            && m.get("id").is_none()
+                        {
+                            stop = "cancelled";
+                            break;
+                        }
+                    }
+                } else if let Some(n) = text.strip_prefix("muito:") {
+                    for i in 0..n.parse::<usize>().unwrap_or(0) {
+                        say(&mut out, &format!("{} ", i));
+                    }
+                } else if text == "morre" {
+                    say(&mut out, "tchau");
+                    std::process::exit(1);
                 } else {
-                    send_update(
-                        &mut out,
-                        sid,
-                        json!({
-                            "type": "agent_message_chunk",
-                            "text": "Echo: ",
-                        }),
-                    );
-                    send_update(
-                        &mut out,
-                        sid,
-                        json!({
-                            "type": "agent_message_chunk",
-                            "text": text,
-                        }),
-                    );
+                    say(&mut out, "Echo: ");
+                    say(&mut out, &text);
                 }
 
-                send_update(&mut out, sid, json!({ "type": "turn_completed" }));
-                write_json(
-                    &mut out,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "ok": true }
-                    }),
-                );
+                if stop == "end_turn"
+                    && let Some(session) = sessions.get_mut(&sid)
+                {
+                    session.history.push((text.clone(), answer));
+                }
+                out.result(&id, json!({ "stopReason": stop }));
             }
-            _ => {
-                write_json(
-                    &mut out,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32601, "message": format!("método desconhecido: {method}") }
-                    }),
-                );
-            }
+            (other, Some(id)) => out.error(&id, -32601, &format!("método desconhecido: {other}")),
+            (_, None) => {}
         }
     }
 }

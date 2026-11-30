@@ -156,6 +156,28 @@ async fn handle(
         reason: text("reason"),
     };
     let approval_id = request.approval_id;
+    let response = ask_human(core, gate, request, wait).await;
+    respond(
+        &mut stream,
+        "200 OK",
+        &json!({
+            "approved": response == ApprovalResponse::Approved,
+            "approval_id": approval_id,
+        }),
+    )
+    .await
+}
+
+/// Mostra o pedido no modal (evento `approval.requested`) e espera o humano
+/// até `wait`. Usado pelo hook do Claude Code e pelos agentes ACP.
+pub(crate) async fn ask_human(
+    core: &UltronCore,
+    gate: &UiApprovalGate,
+    request: ApprovalRequest,
+    wait: Duration,
+) -> ApprovalResponse {
+    let approval_id = request.approval_id;
+    let session_id = request.session_id;
     let provider = request.provider_id.clone();
     emit(
         core,
@@ -176,15 +198,7 @@ async fn handle(
         json!({ "approval_id": approval_id, "response": response.as_str() }),
     )
     .await;
-    respond(
-        &mut stream,
-        "200 OK",
-        &json!({
-            "approved": response == ApprovalResponse::Approved,
-            "approval_id": approval_id,
-        }),
-    )
-    .await
+    response
 }
 
 async fn emit(core: &UltronCore, session_id: Uuid, provider: &str, kind: &str, payload: Value) {

@@ -105,6 +105,11 @@ fn native_config(project: &Path, base_url: String) -> AppConfig {
             enabled: false,
             ..Default::default()
         },
+        // Hermético: não sobe um `agy` que exista na máquina de quem testa.
+        antigravity: ultron_app::config::AntigravitySettings {
+            enabled: false,
+            ..Default::default()
+        },
         ..AppConfig::default()
     }
 }
@@ -362,6 +367,11 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
     let log = dir.path().join("claude.log");
     let mut config = AppConfig {
         project_root: Some(project.clone()),
+        // Hermético: não sobe um `agy` que exista na máquina de quem testa.
+        antigravity: ultron_app::config::AntigravitySettings {
+            enabled: false,
+            ..Default::default()
+        },
         ..AppConfig::default()
     };
     config.claude.executable = Some(fake_claude_path());
@@ -489,6 +499,11 @@ async fn missing_pieces_show_up_in_status_instead_of_crashing() {
     let mut config = AppConfig {
         project_root: Some(dir.path().to_path_buf()),
         vault_root: Some(dir.path().join("nao-existe")),
+        // Hermético: não sobe um `agy` que exista na máquina de quem testa.
+        antigravity: ultron_app::config::AntigravitySettings {
+            enabled: false,
+            ..Default::default()
+        },
         ..AppConfig::default()
     };
     config.claude.executable = Some(dir.path().join("sem-claude"));
@@ -642,6 +657,11 @@ async fn claude_code_command_runs_only_after_approval_in_the_ultron_modal() {
         .unwrap();
     let mut config = AppConfig {
         project_root: Some(project),
+        // Hermético: não sobe um `agy` que exista na máquina de quem testa.
+        antigravity: ultron_app::config::AntigravitySettings {
+            enabled: false,
+            ..Default::default()
+        },
         ..AppConfig::default()
     };
     config.claude.executable = Some(fake_claude_path());

@@ -27,7 +27,7 @@ import type {
 } from '../types/ultron';
 import type { UltronStore } from './types';
 
-const PROVIDER_PREFERENCE = ['claude-code', 'native-engine', 'kiro-acp'];
+const PROVIDER_PREFERENCE = ['claude-code', 'native-engine', 'antigravity-acp', 'kiro-acp'];
 
 function hhmm(iso: string, withSeconds = false): string {
   const d = new Date(iso);
@@ -97,7 +97,7 @@ function toProvider(p: AppStatusDto['providers'][number]): ProviderInfo {
   return {
     id: p.id as ProviderId,
     name: p.available ? p.name : `${p.name} (indisponível)`,
-    protocol: p.kind === 'native' ? 'Native SSE' : p.id === 'kiro-acp' ? 'ACP JSON-RPC' : 'Official CLI',
+    protocol: p.kind === 'native' ? 'Native SSE' : p.id.endsWith('-acp') ? 'ACP JSON-RPC' : 'Official CLI',
     mode: 'managed',
     status: p.available ? 'online' : 'standby',
     capabilities: [],

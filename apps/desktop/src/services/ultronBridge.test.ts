@@ -44,7 +44,7 @@ describe('ultronBridge', () => {
       'o que o kiro acha disso?',
       'publicar build de release',
     ];
-    for (const providerId of ['claude-code', 'kiro-acp', 'native-engine'] as const) {
+    for (const providerId of ['claude-code', 'kiro-acp', 'antigravity-acp', 'native-engine'] as const) {
       for (const prompt of prompts) {
         const res = buildSimulatedResponse(prompt, providerId);
         const text = res.chunks.join('');
@@ -56,8 +56,8 @@ describe('ultronBridge', () => {
     }
   });
 
-  it('exposes Claude Code, Kiro ACP, and Native Engine providers', () => {
+  it('exposes Claude Code, Kiro ACP, Antigravity, and Native Engine providers', () => {
     const ids = DEFAULT_PROVIDERS.map((p) => p.id);
-    expect(ids).toEqual(['claude-code', 'kiro-acp', 'native-engine']);
+    expect(ids).toEqual(['claude-code', 'kiro-acp', 'antigravity-acp', 'native-engine']);
   });
 });

@@ -15,14 +15,14 @@ Vitest.
 | `ultron-events` | `UltronEvent` com `correlation_id` obrigatório, tipos canônicos (sessão, agente, processo e hooks) e `EventBus` que nunca bloqueia o produtor |
 | `ultron-storage` | SQLite em WAL, migrações versionadas com checksum, escritor único, backup (`VACUUM INTO`) |
 | `ultron-core` | Portas `Clock`, `Ids`, `ToolRuntime` e `Sleeper`, máquina de estados de sessão, `SessionManager`, `UltronCore`, `ChatService` (Agent Provider Mode), `NativeEngine`, `ProcessObserver`, `HookIngestor`, `MultiAgentCoordinator` (delegação isolada sem herança de permissões e verificação pré-consolidação), `generalize_procedures` (proposta `Proposed`, nunca auto-ativada), `Secret` e logs JSON |
-| `ultron-providers` | Contratos `AgentProvider` e `LlmProvider`, `ClaudeCodeProvider` (`stream-json`, hooks, retomada), `KiroAcpProvider` (cliente ACP JSON-RPC 2.0 com negociação de capacidades NFR-012 e roteamento de permissões pelo `PolicyEngine`) e decodificadores SSE (Anthropic e OpenAI-compatible) |
+| `ultron-providers` | Contratos `AgentProvider` e `LlmProvider`, `ClaudeCodeProvider` (`stream-json`, hooks, retomada), `AcpProvider` (cliente do Agent Client Protocol v1 para Kiro e Antigravity: negociação de capacidades NFR-012, turno encerrado pelo `stopReason`, retomada por `session/load` sem repetir o histórico e permissões roteadas ao `PolicyEngine`) e decodificadores SSE (Anthropic e OpenAI-compatible) |
 | `ultron-security` | Policy Engine determinístico (níveis L0–L3, tabela de decisão completa dos 4 perfis de autonomia, aprovações vinculadas ao hash da chamada, normalização de caminhos, auditoria JSONL) e binário `ultron-hook` (`PreToolUse`, fail-closed) |
 | `ultron-memory` | Memory Engine & Knowledge Integration: parser de frontmatter/headings/`[[wikilinks]]`, `VaultIndex` em SQLite FTS5 (`unicode61 remove_diacritics 2`) + grafo de links/backlinks/aliases, `VaultWriter` com propriedade por pasta (`Ultron/` e `Inbox/`), propostas com proveniência, consolidação, importação transacional do `graph.json` do Graphify e `MemoryEngine` com degradação graciosa sem vault |
 | `ultron-desktop` | Desktop Operator: escada de ações (`select_rung`), abstração portátil `OsOperator` (`FakeOsOperator` + `SystemOsOperator`), catálogo de tools de sistema (L0–L3 + validação), `LocalBrowserEngine` com sanitização de HTML hostil e bloqueio de efeito externo pelo `PolicyEngine`, e gravação/replay determinístico de procedimentos em `Inbox/` |
 | `ultron-voice` | Voice Interface: máquina de estados Push-to-Talk, VAD/STT (`ScriptedStt` + métrica WER em PT-BR), `TtsPlayer` por sentença com barge-in e fallback, `VoiceProfileStore` (sem envio remoto sem aprovação) e pipeline de voz com invariante do Cenário Crítico 11 (áudio ambiente nunca confirma L2+) |
 | `ultron-mcp` | MCP Server local (stdio e `LoopbackMcpServer` HTTP em loopback com autenticação Bearer obrigatória, escopo por projeto e esquemas `schemars`) e `McpClient` para servidores externos (risco padrão restritivo `L2` + `external_effect`, isolamento de queda e resistência a injeção em descrições) |
 | `ultron-testkit` | `ManualClock`, `ManualClockSleeper`, `SequentialIds`, `ScriptedAgent`, `ScriptedLlm`, `FakeTools`, `RecordingAudit`, binários `fake-claude` e `fake-acp` e roteiros de contrato |
-| `ultron-app` | Camada de aplicação sem Tauri: `UltronApp` sobe o Core com dados persistentes e registra o que existe na máquina (Claude Code com `ultron-hook` + memória via MCP, Kiro, motor Nativo com provedor HTTP e ferramentas reais), aprovação pela interface, memória do vault no contexto, operador de sistema, voz (STT/TTS por comando) e a ponte HTTP de desenvolvimento `ultron-bridge` |
+| `ultron-app` | Camada de aplicação sem Tauri: `UltronApp` sobe o Core com dados persistentes e registra o que existe na máquina (Claude Code com `ultron-hook` + memória via MCP, Kiro e Antigravity por ACP com aprovação pelo modal, motor Nativo com provedor HTTP e ferramentas reais), aprovação pela interface, memória do vault no contexto, operador de sistema, voz (STT/TTS por comando) e a ponte HTTP de desenvolvimento `ultron-bridge` |
 | `apps/desktop` | Interface futurista React + TypeScript + **Three.js 3D** (`NeuralCoreScene` reativo ao estado do Core, `KnowledgeGraph3D` interativo para Vault + Graphify, HUD glassmorphic, chat com proveniência, Push-to-Talk, Agent & Policy Audit Monitor, modo Floating Companion e Modal de Aprovação L2+ vinculado ao hash da chamada) |
 
 Fase 2 entregue por completo: processo por turno, mapeamento de eventos do
@@ -68,6 +68,8 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 | ---- | ---------- |
 | Pasta do projeto | `ULTRON_PROJECT_ROOT` (padrão: pasta de onde o app foi aberto) |
 | Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta do projeto, com o `ultron-hook` aplicando a política e a memória do Ultron por MCP |
+| Antigravity | `agy` 1.5+ no PATH (ou `ULTRON_AGY_BIN`), logado uma vez com `agy acp --login`; roda `agy acp` na pasta do projeto. Desliga com `"antigravity": { "enabled": false }` |
+| Kiro | `ULTRON_KIRO_BIN` ou `"kiro": { "enabled": true }` com `kiro-cli` no PATH; roda `kiro-cli acp` |
 | Motor Nativo | `ANTHROPIC_API_KEY`, ou `ULTRON_NATIVE_API=ollama` + `ULTRON_NATIVE_MODEL` (+ `ULTRON_NATIVE_BASE_URL`) |
 | Memória | `ULTRON_VAULT` apontando para um vault Markdown/Obsidian |
 | Voz | `whisper-cli` + `ULTRON_WHISPER_MODEL` para ouvir; `espeak-ng`/`say`/SAPI para falar |
@@ -85,6 +87,25 @@ cargo test -p ultron-app --test live claude -- --ignored --nocapture   # CLI `cl
 A chave de API nunca vai para o `config.json`: ele guarda só o nome da
 variável (`api_key_env`). O que estiver faltando aparece nas Configurações,
 com o motivo, em vez de derrubar o app.
+
+## Agentes por ACP (Antigravity e Kiro)
+
+O Ultron fala o [Agent Client Protocol](https://agentclientprotocol.com) v1
+com `agy acp` (Antigravity CLI 1.5+) e `kiro-cli acp`. O agente roda com as
+próprias ferramentas na pasta do projeto, e cada pedido de permissão dele
+passa pela política do Ultron como `acp_<tipo>`:
+
+| Tipo no ACP | Regra |
+| ----------- | ----- |
+| `read`, `search`, `think` | L0: permitido |
+| `switch_mode`, `fetch` | L1: permitido (Observer nega) |
+| `edit`, `delete`, `move`, `execute`, `other` | L2: modal de aprovação |
+
+Caminhos fora do projeto na entrada da ferramenta são negados. O Ultron
+responde sempre "permitir uma vez", nunca "permitir sempre", para que cada
+chamada passe pela política. Se o agente já executa sozinho, por configuração
+própria, sem pedir permissão, essa decisão é dele: confira as permissões do
+`agy`. A memória do Ultron (MCP) ainda não é oferecida aos agentes ACP.
 
 ## Programas sem integração (CLI-Anything)
 
