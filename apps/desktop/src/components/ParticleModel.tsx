@@ -151,10 +151,12 @@ export function ParticleModel() {
         uProcedural: { value: 0 },
         uCoreMix: { value: 0 },
         uScale: { value: 1 },
-        // Cores da interface (hud.css): --accent-strong, quase preto, contorno.
-        uBase: { value: new THREE.Color(0xf2555a) },
-        uShadow: { value: new THREE.Color(0x1d1212) },
-        uHot: { value: new THREE.Color(0xff8a8a) },
+        // Cores da interface, em tons intermediários: vermelho dessaturado,
+        // rosado acinzentado, grafite e um contorno rosa claro.
+        uBase: { value: new THREE.Color(0xa8605f) },
+        uMid: { value: new THREE.Color(0x6e5d5e) },
+        uShadow: { value: new THREE.Color(0x262122) },
+        uHot: { value: new THREE.Color(0xc9b2b0) },
       },
     });
     const points = new THREE.Points(geometry, material);

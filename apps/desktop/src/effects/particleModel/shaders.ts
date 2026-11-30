@@ -178,6 +178,7 @@ export const POINTS_VERTEX = /* glsl */ `
   uniform float uCoreMix;
   uniform vec3 uBase;
   uniform vec3 uShadow;
+  uniform vec3 uMid;
   uniform vec3 uHot;
   attribute vec2 reference;
   attribute vec3 aNormal;
@@ -211,18 +212,22 @@ export const POINTS_VERTEX = /* glsl */ `
     float rim = pow(1.0 - abs(n.z), 2.0);
 
     // Cores do núcleo: as mesmas do NeuralCoreScene em repouso.
-    vec3 core = kind < 0.5 ? vec3(1.0, 0.26, 0.26)
-      : kind < 1.5 ? vec3(0.78, 0.1, 0.13)
-      : kind < 2.5 ? vec3(1.0, 0.58, 0.58) * 0.55
-      : kind < 3.5 ? vec3(0.62, 0.08, 0.1) * (0.7 + 0.9 * rim)
-      : vec3(1.0, 0.3, 0.3) * 0.5;
+    // Núcleo em tons intermediários: vermelho só nas fitas principais,
+    // o resto em rosado acinzentado e grafite.
+    vec3 core = kind < 0.5 ? vec3(0.72, 0.45, 0.44)
+      : kind < 1.5 ? vec3(0.46, 0.36, 0.36)
+      : kind < 2.5 ? vec3(0.62, 0.52, 0.52) * 0.6
+      : kind < 3.5 ? vec3(0.36, 0.25, 0.25) * (0.7 + 0.9 * rim)
+      : vec3(0.7, 0.55, 0.55) * 0.45;
     core *= kind < 2.5 ? 0.8 + 0.35 * diffuse : 1.0;
 
-    // Formas: paleta da interface. O tom de cada peça vai do quase preto
-    // (estrutura) ao vermelho de destaque, e o contorno acende em vermelho
-    // claro para a forma não sumir no fundo escuro.
-    vec3 body = mix(uShadow, uBase, aTone);
-    vec3 shape = body * (0.35 + 0.9 * diffuse) + uHot * rim * (0.18 + 0.4 * aTone);
+    // Formas: paleta da interface em três paradas. A estrutura vai do
+    // grafite a um rosado acinzentado; só os tons mais altos chegam ao
+    // vermelho, já dessaturado. O contorno acende num rosa claro.
+    vec3 body = aTone < 0.6
+      ? mix(uShadow, uMid, aTone / 0.6)
+      : mix(uMid, uBase, (aTone - 0.6) / 0.4);
+    vec3 shape = body * (0.4 + 0.85 * diffuse) + uHot * rim * (0.14 + 0.3 * aTone);
 
     vec3 base = mix(shape, core, uCoreMix);
     // Deslocadas pelo cursor, as partículas ficam brancas e quentes.
