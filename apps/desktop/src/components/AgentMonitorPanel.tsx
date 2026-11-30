@@ -1,57 +1,42 @@
-import { Activity, ShieldCheck, Database } from 'lucide-react';
-
 import type { AuditEvent } from '../types/ultron';
 
 interface AgentMonitorPanelProps {
   events: AuditEvent[];
-  expanded?: boolean;
 }
 
-export function AgentMonitorPanel({ events, expanded = false }: AgentMonitorPanelProps) {
+export function AgentMonitorPanel({ events }: AgentMonitorPanelProps) {
   return (
-    <aside
-      className={`monitor-panel ${expanded ? 'monitor-panel--expanded' : ''}`}
-      data-testid="agent-monitor-panel"
-    >
-      <div className="panel-heading">
-        <Activity size={16} />
-        <span>Agent &amp; Policy Audit Monitor</span>
-        <span className="badge-count">{events.length}</span>
-      </div>
-
-      <div className="monitor-metrics">
-        <div className="metric-box">
-          <ShieldCheck size={14} />
-          <span>Fail-Closed</span>
-          <strong>ATIVO</strong>
+    <section className="panel" data-testid="agent-monitor-panel">
+      <header className="panel-head">
+        <div>
+          <h2>Auditoria</h2>
+          <p>Decisões do PolicyEngine e eventos dos agentes, registrados localmente.</p>
         </div>
-        <div className="metric-box">
-          <Database size={14} />
-          <span>SQLite WAL</span>
-          <strong>LOCAL</strong>
-        </div>
-      </div>
+        <span className="count">{events.length}</span>
+      </header>
 
       <ul className="audit-list">
         {events.map((evt) => (
-          <li key={evt.id} className="audit-item">
-            <div className="audit-item-top">
-              <span className="audit-type">{evt.type}</span>
-              <span className="audit-time">{evt.timestamp}</span>
+          <li key={evt.id} className="audit-row">
+            <span className="audit-time mono">{evt.timestamp}</span>
+            <div className="audit-body">
+              <span className="audit-type mono">{evt.type}</span>
+              <p>{evt.summary}</p>
             </div>
-            <p className="audit-summary">{evt.summary}</p>
-            <div className="audit-item-foot">
-              <span className="audit-provider">{evt.providerId}</span>
-              {evt.risk && <span className={`risk-pill risk-${evt.risk.toLowerCase()}`}>{evt.risk}</span>}
-              {evt.decision && (
-                <span className={`decision-pill decision-${evt.decision}`}>
-                  {evt.decision}
+            <div className="audit-tags">
+              <span className="tag">{evt.providerId}</span>
+              {evt.risk && (
+                <span className={`tag ${evt.risk === 'L2' || evt.risk === 'L3' ? 'tag--hot' : ''}`}>
+                  {evt.risk}
                 </span>
+              )}
+              {evt.decision && (
+                <span className={`tag tag--${evt.decision}`}>{evt.decision}</span>
               )}
             </div>
           </li>
         ))}
       </ul>
-    </aside>
+    </section>
   );
 }

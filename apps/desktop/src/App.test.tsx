@@ -5,12 +5,15 @@ import { describe, expect, it } from 'vitest';
 import App from './App';
 
 describe('ULTRON Neural HUD (App)', () => {
-  it('renders the futuristic HUD with 3D core, sessions, and agent monitor', () => {
+  it('renders the HUD with 3D core and sessions, and opens the audit monitor', async () => {
+    const user = userEvent.setup();
     render(<App />);
 
-    expect(screen.getByText(/U \. L \. T \. R \. O \. N/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Ultron' })).toBeInTheDocument();
     expect(screen.getByTestId('neural-core-3d')).toHaveAttribute('data-core-state', 'idle');
     expect(screen.getByTestId('sessions-panel')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Auditoria' }));
     expect(screen.getByTestId('agent-monitor-panel')).toBeInTheDocument();
   });
 
@@ -52,11 +55,11 @@ describe('ULTRON Neural HUD (App)', () => {
     expect(screen.getByText(/Aprovação concedida para browser\.submit_form/i)).toBeInTheDocument();
   });
 
-  it('switches to 3D Knowledge Graph and inspects nodes', async () => {
+  it('switches to the 3D knowledge graph and inspects nodes', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: /^3D Knowledge Graph$/i }));
+    await user.click(screen.getByRole('button', { name: 'Grafo' }));
     expect(screen.getByTestId('knowledge-graph-3d')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Kiro ACP Client' }));

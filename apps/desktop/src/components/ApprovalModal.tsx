@@ -1,4 +1,4 @@
-import { ShieldAlert, CheckCircle2, XCircle, Hash } from 'lucide-react';
+import { ShieldAlert } from 'lucide-react';
 
 import type { PendingApproval } from '../types/ultron';
 
@@ -13,66 +13,53 @@ export function ApprovalModal({ approval, onApprove, onDeny }: ApprovalModalProp
 
   return (
     <div
-      className="approval-backdrop"
+      className="modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="approval-title"
       data-testid="approval-modal"
     >
-      <div className="approval-card">
-        <div className="approval-header">
-          <ShieldAlert size={22} className="approval-icon" />
+      <div className="modal">
+        <div className="modal-head">
+          <span className="modal-icon">
+            <ShieldAlert size={18} />
+          </span>
           <div>
-            <h2 id="approval-title">Aprovação Humana Obrigatória ({approval.risk})</h2>
-            <p>PolicyEngine bloqueou a execução até confirmação vinculada aos parâmetros exatos.</p>
+            <h2 id="approval-title">Aprovação necessária · {approval.risk}</h2>
+            <p>{approval.reason}</p>
           </div>
         </div>
 
-        <div className="approval-meta">
+        <dl className="modal-meta">
           <div>
-            <span className="meta-label">Ferramenta</span>
-            <code>{approval.tool}</code>
+            <dt>Ferramenta</dt>
+            <dd className="mono">{approval.tool}</dd>
           </div>
           <div>
-            <span className="meta-label">Provedor</span>
-            <code>{approval.providerId}</code>
+            <dt>Provedor</dt>
+            <dd className="mono">{approval.providerId}</dd>
           </div>
           <div>
-            <span className="meta-label">Efeito Externo</span>
-            <span className="risk-pill risk-l2">
-              {approval.externalEffect ? 'SIM (Exige L2+)' : 'NÃO'}
-            </span>
+            <dt>Efeito externo</dt>
+            <dd>{approval.externalEffect ? 'Sim' : 'Não'}</dd>
           </div>
-        </div>
+        </dl>
 
-        <p className="approval-reason">{approval.reason}</p>
-
-        <div className="approval-payload">
-          <span className="meta-label">Parâmetros Exatos</span>
+        <div className="modal-block">
+          <span className="eyebrow">Parâmetros</span>
           <pre>{JSON.stringify(approval.input, null, 2)}</pre>
         </div>
 
-        <div className="approval-hash" data-testid="approval-call-hash">
-          <Hash size={14} />
-          <span>Vínculo Criptográfico:</span>
+        <div className="modal-hash" data-testid="approval-call-hash">
+          <span className="eyebrow">Hash da chamada</span>
           <code>{approval.callHash}</code>
         </div>
 
-        <div className="approval-actions">
-          <button
-            type="button"
-            className="btn-deny"
-            onClick={onDeny}
-          >
-            <XCircle size={16} />
+        <div className="modal-actions">
+          <button type="button" className="btn btn--ghost" onClick={onDeny}>
             Negar Execução
           </button>
-          <button
-            type="button"
-            className="btn-approve"
-            onClick={onApprove}
-          >
-            <CheckCircle2 size={16} />
+          <button type="button" className="btn btn--primary" onClick={onApprove}>
             Aprovar Esta Chamada
           </button>
         </div>

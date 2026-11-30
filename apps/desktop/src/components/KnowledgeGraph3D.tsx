@@ -18,9 +18,9 @@ function canCreateWebGL(): boolean {
 }
 
 const SOURCE_COLORS: Record<KnowledgeNode['source'], number> = {
-  vault: 0x00f0ff,
-  graphify: 0xa855f7,
-  sqlite: 0x22c55e,
+  vault: 0xef4444,
+  graphify: 0xfb923c,
+  sqlite: 0xd4d4d4,
 };
 
 export function KnowledgeGraph3D() {
@@ -36,7 +36,7 @@ export function KnowledgeGraph3D() {
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(52, width / height, 0.1, 100);
-    camera.position.set(0, 0.8, 7.6);
+    camera.position.set(0, 0.6, 11);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setSize(width, height);
@@ -54,30 +54,15 @@ export function KnowledgeGraph3D() {
       const pos = new THREE.Vector3(...node.position);
       nodePositions.set(node.id, pos);
 
-      const sphereGeo = new THREE.SphereGeometry(node.id === 'core' ? 0.38 : 0.24, 24, 24);
-      const sphereMat = new THREE.MeshStandardMaterial({
+      const sphereGeo = new THREE.SphereGeometry(node.id === 'core' ? 0.22 : 0.13, 24, 24);
+      const sphereMat = new THREE.MeshBasicMaterial({
         color: SOURCE_COLORS[node.source],
-        emissive: SOURCE_COLORS[node.source],
-        emissiveIntensity: 0.75,
-        metalness: 0.6,
-        roughness: 0.2,
       });
       const mesh = new THREE.Mesh(sphereGeo, sphereMat);
       mesh.position.copy(pos);
       graphGroup.add(mesh);
 
-      const haloGeo = new THREE.RingGeometry(0.32, 0.36, 32);
-      const haloMat = new THREE.MeshBasicMaterial({
-        color: SOURCE_COLORS[node.source],
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.45,
-      });
-      const halo = new THREE.Mesh(haloGeo, haloMat);
-      halo.position.copy(pos);
-      graphGroup.add(halo);
-
-      disposables.push(sphereGeo, sphereMat, haloGeo, haloMat);
+      disposables.push(sphereGeo, sphereMat);
     }
 
     for (const edge of INITIAL_KNOWLEDGE_EDGES) {
@@ -86,25 +71,31 @@ export function KnowledgeGraph3D() {
       if (!from || !to) continue;
       const lineGeo = new THREE.BufferGeometry().setFromPoints([from, to]);
       const lineMat = new THREE.LineBasicMaterial({
-        color: 0x00f0ff,
+        color: 0xffffff,
         transparent: true,
-        opacity: 0.38,
+        opacity: 0.14,
       });
       const line = new THREE.Line(lineGeo, lineMat);
       graphGroup.add(line);
       disposables.push(lineGeo, lineMat);
     }
 
-    const ambient = new THREE.AmbientLight(0xffffff, 0.7);
-    scene.add(ambient);
-    const keyLight = new THREE.PointLight(0x00f0ff, 4, 25);
-    keyLight.position.set(5, 5, 6);
-    scene.add(keyLight);
+    const handleResize = () => {
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (!w || !h) return;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    };
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
+    resizeObserver?.observe(container);
 
     let rafId = 0;
     const animate = () => {
       rafId = window.requestAnimationFrame(animate);
-      graphGroup.rotation.y += 0.0045;
+      graphGroup.rotation.y += 0.0025;
       graphGroup.rotation.x = Math.sin(Date.now() * 0.0005) * 0.12;
       renderer.render(scene, camera);
     };
@@ -112,39 +103,43 @@ export function KnowledgeGraph3D() {
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
       for (const item of disposables) item.dispose();
       renderer.dispose();
     };
   }, []);
 
   return (
-    <section className="graph-3d-panel" data-testid="knowledge-graph-3d">
-      <div className="graph-3d-header">
+    <section className="panel graph" data-testid="knowledge-graph-3d">
+      <header className="panel-head">
         <div>
-          <h2>3D Knowledge Graph · Vault FTS5 + Graphify</h2>
-          <p>Constelação interativa de notas Markdown, entidades do código e memória operacional</p>
+          <h2>Grafo de conhecimento</h2>
+          <p>Notas do Vault, entidades do código e memória operacional.</p>
         </div>
-        <div className="graph-legend">
-          <span className="legend-pill legend-vault">Vault</span>
-          <span className="legend-pill legend-graphify">Graphify</span>
-          <span className="legend-pill legend-sqlite">SQLite</span>
+        <div className="legend">
+          <span className="legend-item legend-item--vault">Vault</span>
+          <span className="legend-item legend-item--graphify">Graphify</span>
+          <span className="legend-item legend-item--sqlite">SQLite</span>
         </div>
-      </div>
+      </header>
 
-      <div className="graph-3d-body">
-        <div ref={containerRef} className="graph-3d-canvas" />
-        <div className="graph-node-inspector">
-          <div className="inspector-badge">{selected.source.toUpperCase()} · {selected.cluster}</div>
+      <div className="graph-body">
+        <div ref={containerRef} className="graph-canvas" />
+        <div className="inspector">
+          <span className="eyebrow">
+            {selected.source} · {selected.cluster}
+          </span>
           <h3>{selected.label}</h3>
           <p>{selected.summary}</p>
-          <div className="graph-node-chips">
+          <div className="node-list">
             {INITIAL_KNOWLEDGE_NODES.map((node) => (
               <button
                 key={node.id}
                 type="button"
-                className={`node-chip ${selected.id === node.id ? 'node-chip--active' : ''}`}
+                className={`node-btn ${selected.id === node.id ? 'node-btn--active' : ''}`}
                 onClick={() => setSelected(node)}
               >
+                <span className={`dot dot--${node.source}`} />
                 {node.label}
               </button>
             ))}

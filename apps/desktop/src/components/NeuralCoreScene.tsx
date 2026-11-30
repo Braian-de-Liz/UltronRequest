@@ -18,53 +18,47 @@ const STATE_PALETTE: Record<
     speed: number;
     turbulence: number;
     heading: string;
-    pill: string;
   }
 > = {
   idle: {
-    primary: 0x38bdf8,
-    secondary: 0x2563eb,
-    accent: 0x00f0ff,
-    speed: 0.75,
-    turbulence: 0.22,
-    heading: 'O N L I N E',
-    pill: 'Core synchronized',
+    primary: 0xdc2626,
+    secondary: 0x7f1d1d,
+    accent: 0xf87171,
+    speed: 0.55,
+    turbulence: 0.18,
+    heading: 'Online',
   },
   thinking: {
-    primary: 0x00f0ff,
-    secondary: 0x7c3aed,
-    accent: 0x38bdf8,
-    speed: 1.9,
-    turbulence: 0.42,
-    heading: 'P E N S A N D O',
-    pill: 'Neural synthesis active',
+    primary: 0xef4444,
+    secondary: 0x991b1b,
+    accent: 0xfca5a5,
+    speed: 1.4,
+    turbulence: 0.34,
+    heading: 'Pensando',
   },
   recording: {
-    primary: 0x00f0ff,
-    secondary: 0xff2a6d,
-    accent: 0x38bdf8,
-    speed: 2.35,
-    turbulence: 0.56,
-    heading: 'F A L A N D O',
-    pill: 'Voice capture · PT-BR VAD',
+    primary: 0xf87171,
+    secondary: 0xb91c1c,
+    accent: 0xfecaca,
+    speed: 1.8,
+    turbulence: 0.44,
+    heading: 'Ouvindo',
   },
   tool_executing: {
-    primary: 0xffb800,
-    secondary: 0x2563eb,
-    accent: 0x00f0ff,
-    speed: 1.65,
-    turbulence: 0.36,
-    heading: 'E X E C U T A N D O',
-    pill: 'Audited tool execution',
+    primary: 0xfb923c,
+    secondary: 0x9a3412,
+    accent: 0xfdba74,
+    speed: 1.3,
+    turbulence: 0.3,
+    heading: 'Executando',
   },
   approval_required: {
-    primary: 0xff3b30,
-    secondary: 0xffb800,
-    accent: 0xff2a6d,
-    speed: 2.4,
-    turbulence: 0.5,
-    heading: 'A L E R T A   L 2',
-    pill: 'Policy gate · Approval required',
+    primary: 0xff4d4d,
+    secondary: 0xdc2626,
+    accent: 0xffffff,
+    speed: 1.9,
+    turbulence: 0.42,
+    heading: 'Aprovação pendente',
   },
 };
 
@@ -130,8 +124,8 @@ export function NeuralCoreScene({
 
     const disposables: Array<{ dispose: () => void }> = [];
 
-    // 1. Flowing luminous plasma energy ribbons (14 organic undulating 3D loops)
-    const ribbonCount = 14;
+    // 1. Flowing luminous plasma energy ribbons (organic undulating 3D loops)
+    const ribbonCount = 9;
     const segments = 160;
     const ribbons: RibbonSpec[] = [];
 
@@ -146,7 +140,7 @@ export function NeuralCoreScene({
           ? STATE_PALETTE[stateRef.current].secondary
           : STATE_PALETTE[stateRef.current].primary,
         transparent: true,
-        opacity: 0.24 + (i % 4) * 0.14,
+        opacity: 0.16 + (i % 4) * 0.08,
         blending: THREE.AdditiveBlending,
       });
 
@@ -173,9 +167,10 @@ export function NeuralCoreScene({
       disposables.push(geometry, material);
     }
 
-    // 2. Concentric precision HUD rings (C.Y.B.E.R reticle aesthetic)
+    // 2. Concentric precision HUD rings
     const hudRings: THREE.Mesh[] = [];
     const ringRadii = [0.92, 1.18, 1.44, 2.38];
+    const ringOpacity = [0.08, 0.05, 0.1, 0.06];
     const ringMaterials: THREE.MeshBasicMaterial[] = [];
 
     for (let i = 0; i < ringRadii.length; i++) {
@@ -184,7 +179,7 @@ export function NeuralCoreScene({
         color: STATE_PALETTE[stateRef.current].accent,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: i === 3 ? 0.14 : 0.22,
+        opacity: ringOpacity[i],
         blending: THREE.AdditiveBlending,
       });
       const mesh = new THREE.Mesh(geo, mat);
@@ -199,15 +194,15 @@ export function NeuralCoreScene({
     const coreMat = new THREE.MeshBasicMaterial({
       color: STATE_PALETTE[stateRef.current].secondary,
       transparent: true,
-      opacity: 0.18,
+      opacity: 0.12,
       blending: THREE.AdditiveBlending,
     });
     const coreDisc = new THREE.Mesh(coreGeo, coreMat);
     vortexGroup.add(coreDisc);
     disposables.push(coreGeo, coreMat);
 
-    // 4. Floating neural star/energy particles around the vortex (650 particles)
-    const particleCount = 650;
+    // 4. Floating neural star/energy particles around the vortex 
+    const particleCount = 220;
     const pPositions = new Float32Array(particleCount * 3);
     for (let i = 0; i < particleCount; i++) {
       const r = 1.65 + Math.random() * 3.8;
@@ -221,9 +216,9 @@ export function NeuralCoreScene({
     particleGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
     const particleMat = new THREE.PointsMaterial({
       color: STATE_PALETTE[stateRef.current].primary,
-      size: 0.036,
+      size: 0.028,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.4,
       blending: THREE.AdditiveBlending,
     });
     const particles = new THREE.Points(particleGeo, particleMat);
@@ -334,32 +329,19 @@ export function NeuralCoreScene({
 
   return (
     <div
-      className={`neural-core-stage ${compact ? 'neural-core-stage--compact' : ''}`}
+      className={`core ${compact ? 'core--compact' : ''}`}
       data-testid="neural-core-3d"
       data-core-state={coreState}
     >
-      <div className="vortex-top-status">
-        <span className="vortex-heading">{palette.heading}</span>
-        <span className="vortex-underline" />
+      <div className="core-status">
+        <span className={`core-status-dot core-status-dot--${coreState}`} />
+        <span>{palette.heading}</span>
       </div>
 
-      <div ref={containerRef} className="neural-core-canvas" />
+      <div ref={containerRef} className="core-canvas" />
 
-      {/* Center reticle dots (C.Y.B.E.R wave indicator) */}
-      <div className={`vortex-center-dots vortex-center-dots--${coreState}`} aria-hidden="true">
-        <span />
-        <span />
-        <span />
-        <span />
-        <span />
-      </div>
-
-      {/* Center floating status card when busy/recording/approval */}
       {statusLine && coreState !== 'idle' && (
-        <div className="vortex-floating-card">
-          <span className="floating-card-kicker">ULTRON CORE · TELEMETRIA</span>
-          <strong>{statusLine}</strong>
-        </div>
+        <p className="core-statusline">{statusLine}</p>
       )}
     </div>
   );
