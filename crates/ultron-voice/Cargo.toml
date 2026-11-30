@@ -1,0 +1,22 @@
+[package]
+name = "ultron-voice"
+description = "Voice Interface do Ultron: push-to-talk, VAD/STT, TTS com barge-in, perfis de voz e invariantes de segurança"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ultron-security.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

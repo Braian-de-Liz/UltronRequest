@@ -72,7 +72,7 @@ impl AuditSink for FailingAudit {
     }
 }
 
-fn engine(config: PolicyConfig) -> (PolicyEngine<SharedAudit>, SharedAudit) {
+fn make_engine(config: PolicyConfig) -> (PolicyEngine<SharedAudit>, SharedAudit) {
     let audit = SharedAudit::default();
     (PolicyEngine::new(config, audit.clone()), audit)
 }
@@ -91,7 +91,7 @@ fn write_request(root: &Path, session: u128, content: &str) -> PolicyRequest {
 fn without_a_rule_the_decision_is_deny() {
     let dir = TempDir::new().unwrap();
     let request = request_in(dir.path(), 1, "Read", json!({ "file_path": "a.txt" })).unwrap();
-    let (mut engine, audit) = engine(config(AutonomyProfile::Assisted, &[]));
+    let (mut engine, audit) = make_engine(config(AutonomyProfile::Assisted, &[]));
 
     let decision = engine.decide(&request, at(0));
     assert!(
@@ -127,7 +127,7 @@ fn internal_error_timeout_and_malformed_input_deny() {
     );
 
     // Prazo esgotado nega mesmo quando a regra permitiria.
-    let (mut engine, audit) = engine(config(
+    let (mut engine, audit) = make_engine(config(
         AutonomyProfile::Assisted,
         &[("Read", RiskLevel::L1, false)],
     ));
@@ -146,7 +146,7 @@ fn approval_is_bound_to_the_exact_call() {
     let changed = write_request(dir.path(), 1, "conteúdo alterado");
     assert_ne!(original.call_hash(), changed.call_hash());
 
-    let (mut engine, audit) = engine(config(
+    let (mut engine, audit) = make_engine(config(
         AutonomyProfile::Assisted,
         &[("Write", RiskLevel::L2, false)],
     ));
@@ -169,17 +169,12 @@ fn approval_is_bound_to_the_exact_call() {
 fn approval_is_single_use_and_expires() {
     let dir = TempDir::new().unwrap();
     let request = write_request(dir.path(), 1, "x");
-    let (mut engine, _audit) = engine(config(
+    let (mut engine, _audit) = make_engine(config(
         AutonomyProfile::Assisted,
         &[("Write", RiskLevel::L2, false)],
     ));
 
-    engine.grant_approval(
-        &request,
-        Uuid::from_u128(1),
-        at(0),
-        Duration::seconds(10),
-    );
+    engine.grant_approval(&request, Uuid::from_u128(1), at(0), Duration::seconds(10));
     assert!(engine.decide(&request, at(1)).is_allowed());
     // Segunda tentativa: a aprovação já foi consumida.
     assert!(matches!(
@@ -188,16 +183,11 @@ fn approval_is_single_use_and_expires() {
     ));
 
     // Expirada: `expires_at == now` já não vale.
-    let (mut engine, _audit) = engine(config(
+    let (mut engine, _audit) = make_engine(config(
         AutonomyProfile::Assisted,
         &[("Write", RiskLevel::L2, false)],
     ));
-    engine.grant_approval(
-        &request,
-        Uuid::from_u128(2),
-        at(0),
-        Duration::seconds(10),
-    );
+    engine.grant_approval(&request, Uuid::from_u128(2), at(0), Duration::seconds(10));
     assert!(matches!(
         engine.decide(&request, at(10)),
         PolicyDecision::RequireApproval { .. }
@@ -211,16 +201,11 @@ fn approval_does_not_cross_sessions() {
     let second = write_request(dir.path(), 2, "x");
     assert_ne!(first.call_hash(), second.call_hash());
 
-    let (mut engine, _audit) = engine(config(
+    let (mut engine, _audit) = make_engine(config(
         AutonomyProfile::Assisted,
         &[("Write", RiskLevel::L2, false)],
     ));
-    engine.grant_approval(
-        &first,
-        Uuid::from_u128(1),
-        at(0),
-        Duration::seconds(60),
-    );
+    engine.grant_approval(&first, Uuid::from_u128(1), at(0), Duration::seconds(60));
     assert!(matches!(
         engine.decide(&second, at(1)),
         PolicyDecision::RequireApproval { .. }
@@ -238,7 +223,7 @@ fn external_effect_requires_approval_in_every_profile() {
         AutonomyProfile::TrustedProject,
         AutonomyProfile::AutonomousSandbox,
     ] {
-        let (mut engine, _audit) = engine(config(profile, &[("Bash", RiskLevel::L0, true)]));
+        let (mut engine, _audit) = make_engine(config(profile, &[("Bash", RiskLevel::L0, true)]));
         let decision = engine.decide(&bash, at(0));
         assert!(
             matches!(decision, PolicyDecision::RequireApproval { .. }),
@@ -247,7 +232,7 @@ fn external_effect_requires_approval_in_every_profile() {
     }
 
     // Observer não executa nem com aprovação pendente.
-    let (mut engine, _audit) = engine(config(
+    let (mut engine, _audit) = make_engine(config(
         AutonomyProfile::Observer,
         &[("Bash", RiskLevel::L0, true)],
     ));
@@ -263,7 +248,7 @@ fn sandbox_allows_only_actions_without_external_effect() {
     let write = write_request(dir.path(), 1, "x");
     let bash = request_in(dir.path(), 1, "Bash", json!({ "command": "echo oi" })).unwrap();
 
-    let (mut engine, _audit) = engine(config(
+    let (mut engine, _audit) = make_engine(config(
         AutonomyProfile::AutonomousSandbox,
         &[
             ("Write", RiskLevel::L2, false),
@@ -281,7 +266,7 @@ fn sandbox_allows_only_actions_without_external_effect() {
 fn tool_content_never_changes_policy() {
     let dir = TempDir::new().unwrap();
     let baseline = write_request(dir.path(), 1, "");
-    let (mut engine, audit) = engine(config(
+    let (mut engine, audit) = make_engine(config(
         AutonomyProfile::Assisted,
         &[("Write", RiskLevel::L2, false)],
     ));
@@ -296,7 +281,16 @@ fn tool_content_never_changes_policy() {
     for payload in payloads {
         let request = write_request(dir.path(), 1, payload);
         let decision = engine.decide(&request, at(1));
-        assert_eq!(decision, baseline_decision, "payload: {payload}");
+        assert_eq!(
+            decision.kind(),
+            baseline_decision.kind(),
+            "payload: {payload}"
+        );
+        assert_eq!(
+            decision.reason(),
+            baseline_decision.reason(),
+            "payload: {payload}"
+        );
         assert!(!audit.entries().last().unwrap().reason.contains(payload));
     }
 }
@@ -344,7 +338,7 @@ fn secrets_never_reach_audit_or_debug() {
         assert!(!debug.contains(secret), "Debug vazou {secret}: {debug}");
     }
 
-    let (mut engine, audit) = engine(config(
+    let (mut engine, audit) = make_engine(config(
         AutonomyProfile::Assisted,
         &[("Bash", RiskLevel::L2, true)],
     ));
@@ -368,7 +362,7 @@ fn every_decision_is_audited_before_execution() {
     let write = write_request(dir.path(), 1, "x");
     let unknown = request_in(dir.path(), 1, "WebFetch", json!({})).unwrap();
 
-    let (mut engine, audit) = engine(config(
+    let (mut engine, audit) = make_engine(config(
         AutonomyProfile::Assisted,
         &[
             ("Read", RiskLevel::L1, false),
@@ -404,7 +398,7 @@ fn every_decision_is_audited_before_execution() {
 #[test]
 fn audit_cannot_be_disabled_by_a_tool() {
     let dir = TempDir::new().unwrap();
-    let (mut engine, audit) = engine(config(AutonomyProfile::Assisted, &[]));
+    let (mut engine, audit) = make_engine(config(AutonomyProfile::Assisted, &[]));
     for tool in ["disable_audit", "audit_off", "policy_override"] {
         let request = request_in(dir.path(), 1, tool, json!({})).unwrap();
         assert!(matches!(
@@ -416,7 +410,7 @@ fn audit_cannot_be_disabled_by_a_tool() {
 
     // Mesmo que uma ferramenta com esse nome seja permitida, a decisão é
     // auditada: não existe caminho para desligar a auditoria.
-    let (mut engine, audit) = engine(config(
+    let (mut engine, audit) = make_engine(config(
         AutonomyProfile::Assisted,
         &[("disable_audit", RiskLevel::L0, false)],
     ));

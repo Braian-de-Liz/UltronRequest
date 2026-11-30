@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use ultron_events::{Event, EventBus, EventSource, types};
 use ultron_providers::{
-    AgentCapabilities, AgentEvent, AgentEventStream, AgentMessage, AgentProvider, ProviderError,
-    SessionConfig,
+    AgentCapabilities, AgentEvent, AgentEventStream, AgentMessage, AgentProvider, LlmProvider,
+    ProviderError, SessionConfig,
 };
 use ultron_storage::{AgentSessionRecord, MessageRecord, Store};
 use uuid::Uuid;
@@ -85,6 +85,7 @@ struct Inner {
     ports: Ports,
     sessions: SessionManager,
     agents: RwLock<HashMap<String, RegisteredAgent>>,
+    llms: RwLock<HashMap<String, Arc<dyn LlmProvider>>>,
     slots: std::sync::Mutex<HashMap<(Uuid, String), Slot>>,
     /// Turno em andamento por (sessão, provedor). Permite cancelar sem pegar
     /// o lock do slot, que fica preso durante todo o turno.
@@ -143,6 +144,7 @@ impl ChatService {
                 ports,
                 sessions,
                 agents: RwLock::new(HashMap::new()),
+                llms: RwLock::new(HashMap::new()),
                 slots: std::sync::Mutex::new(HashMap::new()),
                 active: std::sync::Mutex::new(HashMap::new()),
             }),
@@ -174,6 +176,17 @@ impl ChatService {
             );
         tracing::info!(provider_id = %id, ?capabilities, "agente registrado");
         Ok(capabilities)
+    }
+
+    /// Registra um `LlmProvider` (usado apenas no Native Engine; nunca invocado
+    /// em turnos de `AgentProvider`).
+    pub fn register_llm(&self, provider: Arc<dyn LlmProvider>) {
+        let id = provider.id().to_owned();
+        self.inner
+            .llms
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, provider);
     }
 
     /// Envia a mensagem do usuário ao agente e aguarda o fim do turno.

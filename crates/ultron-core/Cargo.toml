@@ -10,7 +10,9 @@ publish.workspace = true
 [dependencies]
 ultron-events.workspace = true
 ultron-providers.workspace = true
+ultron-security.workspace = true
 ultron-storage.workspace = true
+async-trait.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 serde.workspace = true

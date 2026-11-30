@@ -1,0 +1,23 @@
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum DesktopError {
+    #[error("alvo não encontrado: {0}")]
+    TargetNotFound(String),
+    #[error("parâmetros inválidos para '{tool}': {reason}")]
+    InvalidParams { tool: String, reason: String },
+    #[error("ação bloqueada pela política: {0}")]
+    PolicyBlocked(String),
+    #[error(
+        "divergência no replay no passo {step_index}: esperado '{expected}', obtido '{actual}'"
+    )]
+    ReplayDivergence {
+        step_index: usize,
+        expected: String,
+        actual: String,
+    },
+    #[error("erro de memória/vault: {0}")]
+    Memory(#[from] ultron_memory::MemoryError),
+    #[error("erro de I/O: {0}")]
+    Io(#[from] std::io::Error),
+}

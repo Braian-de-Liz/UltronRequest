@@ -20,3 +20,12 @@ pub const AGENT_TURN_COMPLETED: &str = "agent.turn_completed";
 pub const AGENT_TURN_FAILED: &str = "agent.turn_failed";
 pub const AGENT_TURN_CANCELLED: &str = "agent.turn_cancelled";
 pub const AGENT_DIED: &str = "agent.died";
+pub const AGENT_PROCESS_STARTED: &str = "agent.process_started";
+pub const AGENT_PROCESS_EXITED: &str = "agent.process_exited";
+
+pub const HOOK_PRE_TOOL_USE: &str = "hook.pre_tool_use";
+pub const HOOK_POST_TOOL_USE: &str = "hook.post_tool_use";
+pub const HOOK_SESSION_START: &str = "hook.session_start";
+pub const HOOK_SESSION_END: &str = "hook.session_end";
+pub const HOOK_NOTIFICATION: &str = "hook.notification";
+pub const HOOK_STOP: &str = "hook.stop";

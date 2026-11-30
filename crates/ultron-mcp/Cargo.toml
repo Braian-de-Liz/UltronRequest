@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ultron-security.workspace = true
 ultron-storage.workspace = true
 async-trait.workspace = true
 chrono.workspace = true

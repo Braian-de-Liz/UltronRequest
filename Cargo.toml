@@ -12,16 +12,19 @@ publish = false
 [workspace.dependencies]
 # Internal crates
 ultron-core = { path = "crates/ultron-core" }
+ultron-desktop = { path = "crates/ultron-desktop" }
 ultron-events = { path = "crates/ultron-events" }
 ultron-mcp = { path = "crates/ultron-mcp" }
+ultron-memory = { path = "crates/ultron-memory" }
 ultron-providers = { path = "crates/ultron-providers" }
 ultron-security = { path = "crates/ultron-security" }
 ultron-storage = { path = "crates/ultron-storage" }
 ultron-testkit = { path = "crates/ultron-testkit" }
+ultron-voice = { path = "crates/ultron-voice" }
 
 # Runtime
 async-trait = "0.1"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std", "net"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.29", features = ["v7", "serde"] }

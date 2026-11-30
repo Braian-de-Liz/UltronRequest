@@ -20,5 +20,7 @@ uuid.workspace = true
 workspace = true
 
 [dev-dependencies]
+chrono.workspace = true
 tempfile.workspace = true
+ultron-security.workspace = true
 ultron-testkit.workspace = true

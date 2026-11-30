@@ -88,9 +88,8 @@ impl Args {
                 "--audit" => audit = Some(PathBuf::from(take(&mut args, "--audit")?)),
                 "--session" => {
                     let value = take(&mut args, "--session")?;
-                    session = Some(
-                        Uuid::parse_str(&value).map_err(|_| "--session deve ser um UUID")?,
-                    );
+                    session =
+                        Some(Uuid::parse_str(&value).map_err(|_| "--session deve ser um UUID")?);
                 }
                 "--provider" => provider = take(&mut args, "--provider")?,
                 "--project" => project = take(&mut args, "--project")?,
@@ -140,8 +139,7 @@ fn decide(args: &Args) -> Result<PolicyDecision, &'static str> {
     if payload.len() as u64 > MAX_PAYLOAD_BYTES {
         return Err("entrada malformada");
     }
-    let payload: HookPayload =
-        serde_json::from_str(&payload).map_err(|_| "entrada malformada")?;
+    let payload: HookPayload = serde_json::from_str(&payload).map_err(|_| "entrada malformada")?;
     if let Some(event) = payload.hook_event_name.as_deref()
         && event != "PreToolUse"
     {
@@ -152,8 +150,7 @@ fn decide(args: &Args) -> Result<PolicyDecision, &'static str> {
     let config: PolicyConfig =
         serde_json::from_str(&config_text).map_err(|_| "política indisponível")?;
     let audit = JsonlAudit::open(&args.audit).map_err(|_| "auditoria indisponível")?;
-    let mut engine =
-        PolicyEngine::try_new(config, audit).map_err(|_| "política indisponível")?;
+    let mut engine = PolicyEngine::try_new(config, audit).map_err(|_| "política indisponível")?;
 
     let request = PolicyRequest::parse(ToolCall {
         session_id: args.session,

@@ -780,6 +780,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "socket2"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -864,6 +874,7 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "signal-hook-registry",
+ "socket2",
  "tokio-macros",
  "windows-sys",
 ]
@@ -989,6 +1000,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 name = "ultron-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "proptest",
  "serde",
@@ -1000,8 +1012,23 @@ dependencies = [
  "tracing-subscriber",
  "ultron-events",
  "ultron-providers",
+ "ultron-security",
  "ultron-storage",
  "ultron-testkit",
+ "uuid",
+]
+
+[[package]]
+name = "ultron-desktop"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "ultron-memory",
+ "ultron-security",
  "uuid",
 ]
 
@@ -1030,7 +1057,29 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "ultron-security",
  "ultron-storage",
+ "uuid",
+]
+
+[[package]]
+name = "ultron-memory"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "insta",
+ "proptest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "ultron-core",
+ "ultron-security",
+ "ultron-storage",
+ "ultron-testkit",
  "uuid",
 ]
 
@@ -1039,12 +1088,14 @@ name = "ultron-providers"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "tracing",
+ "ultron-security",
  "ultron-testkit",
  "uuid",
 ]
@@ -1089,6 +1140,20 @@ dependencies = [
  "tokio",
  "ultron-core",
  "ultron-providers",
+ "ultron-security",
+ "uuid",
+]
+
+[[package]]
+name = "ultron-voice"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "ultron-security",
  "uuid",
 ]
 

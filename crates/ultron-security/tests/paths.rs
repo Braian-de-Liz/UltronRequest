@@ -68,10 +68,7 @@ fn normalization_rejects_escapes_and_reserved_names() {
     let root = strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
 
     assert_eq!(normalize_under(&root, "").unwrap_err(), PathError::Empty);
-    assert_eq!(
-        normalize_under(&root, "a\0b").unwrap_err(),
-        PathError::Nul
-    );
+    assert_eq!(normalize_under(&root, "a\0b").unwrap_err(), PathError::Nul);
     assert_eq!(
         normalize_under(&root, "../fora.txt").unwrap_err(),
         PathError::OutsideRoot
@@ -134,9 +131,10 @@ proptest! {
         let mut engine = PolicyEngine::new(config, ultron_security::JsonlAudit::new(Vec::new()));
         let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
         engine.grant_approval(&approved, Uuid::from_u128(1), now, chrono::Duration::seconds(60));
-        prop_assert!(matches!(
-            engine.decide(&changed, now),
-            PolicyDecision::RequireApproval { .. }
-        ));
+        let decision = engine.decide(&changed, now);
+        prop_assert!(
+            matches!(decision, PolicyDecision::RequireApproval { .. }),
+            "esperava RequireApproval, obteve {decision:?}"
+        );
     }
 }

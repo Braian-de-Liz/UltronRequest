@@ -3,17 +3,29 @@
 
 mod chat;
 mod core;
+mod ecosystem;
 mod error;
+mod intelligence;
 pub mod logging;
 mod manager;
+mod native;
 mod ports;
 mod secret;
 mod session;
+mod tools;
 
 pub use crate::chat::{ChatMessage, ChatService, Role, TurnOutcome};
 pub use crate::core::{CoreConfig, UltronCore};
+pub use ecosystem::{HookEvent, HookIngestor, ProcessObserver};
 pub use error::CoreError;
+pub use intelligence::{
+    DelegationError, DelegationOutcome, DelegationSpec, GeneralizedProcedure, GeneralizedStep,
+    MultiAgentCoordinator, ProcedureActivationState, RecordedStep, VerifiedDelegation,
+    generalize_procedures, render_procedure_proposal,
+};
 pub use manager::SessionManager;
+pub use native::{NativeConfig, NativeEngine, NativeError, NativeOutcome};
 pub use ports::{Clock, Ids, Ports, SystemClock, UuidV7Ids};
 pub use secret::Secret;
 pub use session::{InvalidTransition, Session, SessionCommand, SessionState};
+pub use tools::{Sleeper, TokioSleeper, ToolExecution, ToolOutput, ToolRuntime};

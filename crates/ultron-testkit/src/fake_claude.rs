@@ -91,6 +91,33 @@ impl FakeClaudeScript {
         }))
     }
 
+    /// Simula uma chamada de tool protegida pelo hook `PreToolUse` configurado
+    /// em `--settings`. Se o hook permitir, cria o arquivo `marker` (se informado)
+    /// e emite `tool_result` com sucesso; se negar ou estourar o prazo, não cria
+    /// o marcador e emite `tool_result` com `is_error: true` e o motivo.
+    pub fn pretooluse(
+        self,
+        call_id: &str,
+        name: &str,
+        input: Value,
+        marker: Option<&Path>,
+        timeout_ms: Option<u64>,
+    ) -> Self {
+        let mut ev = json!({
+            "type": "__pretooluse",
+            "id": call_id,
+            "name": name,
+            "input": input,
+        });
+        if let Some(path) = marker {
+            ev["marker"] = json!(path.to_string_lossy());
+        }
+        if let Some(ms) = timeout_ms {
+            ev["timeout_ms"] = json!(ms);
+        }
+        self.event(ev)
+    }
+
     /// Evento `result` de sucesso: encerra o turno.
     pub fn result(self, text: &str) -> Self {
         self.event(json!({
@@ -177,6 +204,24 @@ pub fn fake_claude_path() -> PathBuf {
     path
 }
 
+/// Caminho do binário `ultron-hook` (construído sob demanda se necessário).
+pub fn ultron_hook_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("ULTRON_HOOK_BIN") {
+        return PathBuf::from(path);
+    }
+    let name = if cfg!(windows) {
+        "ultron-hook.exe"
+    } else {
+        "ultron-hook"
+    };
+    let path = target_debug_dir().join(name);
+    if path.is_file() {
+        return path;
+    }
+    build_binary("ultron-security", "ultron-hook");
+    path
+}
+
 /// Lê o registro das invocações do `fake-claude` (uma por linha).
 pub fn read_fake_claude_log(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path)
@@ -195,22 +240,19 @@ fn target_debug_dir() -> PathBuf {
 }
 
 fn build_fake_claude() {
+    build_binary("ultron-testkit", "fake-claude");
+}
+
+fn build_binary(package: &str, bin: &str) {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let status = std::process::Command::new(cargo)
-        .args([
-            "build",
-            "--quiet",
-            "-p",
-            "ultron-testkit",
-            "--bin",
-            "fake-claude",
-        ])
+        .args(["build", "--quiet", "-p", package, "--bin", bin])
         .current_dir(manifest)
         .status();
     match status {
         Ok(status) if status.success() => {}
-        Ok(status) => eprintln!("fake-claude: cargo build falhou com {status}"),
-        Err(err) => eprintln!("fake-claude: não foi possível executar o cargo: {err}"),
+        Ok(status) => eprintln!("{bin}: cargo build falhou com {status}"),
+        Err(err) => eprintln!("{bin}: não foi possível executar o cargo: {err}"),
     }
 }

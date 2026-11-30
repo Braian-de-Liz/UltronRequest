@@ -5,34 +5,55 @@ Camada pessoal de IA para desktop (Rust + Tauri v2). O planejamento está em
 
 ## Estado atual
 
-Fase 1 (Core Foundation) concluída e Fase 2 (Claude Code Engine) em andamento,
-apenas o backend. Ainda não há Tauri/React.
+Todas as **10 fases de engenharia** do backend (Fases 1 a 10) foram concluídas
+com TDD determinístico e offline, e a **interface desktop futurista 3D** em
+React + TypeScript + Three.js (`apps/desktop`) está implementada e testada com
+Vitest.
 
-| Crate | Conteúdo |
-| ----- | -------- |
-| `ultron-events` | `UltronEvent` com `correlation_id` obrigatório e `EventBus` que nunca bloqueia o produtor |
+| Crate / App | Conteúdo |
+| ----------- | -------- |
+| `ultron-events` | `UltronEvent` com `correlation_id` obrigatório, tipos canônicos (sessão, agente, processo e hooks) e `EventBus` que nunca bloqueia o produtor |
 | `ultron-storage` | SQLite em WAL, migrações versionadas com checksum, escritor único, backup (`VACUUM INTO`) |
-| `ultron-core` | Portas `Clock` e `Ids`, máquina de estados de sessão, `SessionManager`, `UltronCore`, `ChatService` (turnos, cancelamento), `Secret`, logs JSON |
-| `ultron-providers` | Contrato `AgentProvider` e adaptador `ClaudeCodeProvider` sobre o CLI oficial (`stream-json`, retomada, timeout, cancelamento) |
-| `ultron-mcp` | MCP Server local em JSON-RPC 2.0 sobre stdio: escopo por projeto, negação por padrão e esquemas gerados por `schemars` |
-| `ultron-testkit` | `ManualClock`, `SequentialIds`, `ScriptedAgent`, binário `fake-claude` e roteiros de contrato |
+| `ultron-core` | Portas `Clock`, `Ids`, `ToolRuntime` e `Sleeper`, máquina de estados de sessão, `SessionManager`, `UltronCore`, `ChatService` (Agent Provider Mode), `NativeEngine`, `ProcessObserver`, `HookIngestor`, `MultiAgentCoordinator` (delegação isolada sem herança de permissões e verificação pré-consolidação), `generalize_procedures` (proposta `Proposed`, nunca auto-ativada), `Secret` e logs JSON |
+| `ultron-providers` | Contratos `AgentProvider` e `LlmProvider`, `ClaudeCodeProvider` (`stream-json`, hooks, retomada), `KiroAcpProvider` (cliente ACP JSON-RPC 2.0 com negociação de capacidades NFR-012 e roteamento de permissões pelo `PolicyEngine`) e decodificadores SSE (Anthropic e OpenAI-compatible) |
+| `ultron-security` | Policy Engine determinístico (níveis L0–L3, tabela de decisão completa dos 4 perfis de autonomia, aprovações vinculadas ao hash da chamada, normalização de caminhos, auditoria JSONL) e binário `ultron-hook` (`PreToolUse`, fail-closed) |
+| `ultron-memory` | Memory Engine & Knowledge Integration: parser de frontmatter/headings/`[[wikilinks]]`, `VaultIndex` em SQLite FTS5 (`unicode61 remove_diacritics 2`) + grafo de links/backlinks/aliases, `VaultWriter` com propriedade por pasta (`Ultron/` e `Inbox/`), propostas com proveniência, consolidação, importação transacional do `graph.json` do Graphify e `MemoryEngine` com degradação graciosa sem vault |
+| `ultron-desktop` | Desktop Operator: escada de ações (`select_rung`), abstração portátil `OsOperator` (`FakeOsOperator` + `SystemOsOperator`), catálogo de tools de sistema (L0–L3 + validação), `LocalBrowserEngine` com sanitização de HTML hostil e bloqueio de efeito externo pelo `PolicyEngine`, e gravação/replay determinístico de procedimentos em `Inbox/` |
+| `ultron-voice` | Voice Interface: máquina de estados Push-to-Talk, VAD/STT (`ScriptedStt` + métrica WER em PT-BR), `TtsPlayer` por sentença com barge-in e fallback, `VoiceProfileStore` (sem envio remoto sem aprovação) e pipeline de voz com invariante do Cenário Crítico 11 (áudio ambiente nunca confirma L2+) |
+| `ultron-mcp` | MCP Server local (stdio e `LoopbackMcpServer` HTTP em loopback com autenticação Bearer obrigatória, escopo por projeto e esquemas `schemars`) e `McpClient` para servidores externos (risco padrão restritivo `L2` + `external_effect`, isolamento de queda e resistência a injeção em descrições) |
+| `ultron-testkit` | `ManualClock`, `ManualClockSleeper`, `SequentialIds`, `ScriptedAgent`, `ScriptedLlm`, `FakeTools`, `RecordingAudit`, binários `fake-claude` e `fake-acp` e roteiros de contrato |
+| `apps/desktop` | Interface futurista React + TypeScript + **Three.js 3D** (`NeuralCoreScene` reativo ao estado do Core, `KnowledgeGraph3D` interativo para Vault + Graphify, HUD glassmorphic, chat com proveniência, Push-to-Talk, Agent & Policy Audit Monitor, modo Floating Companion e Modal de Aprovação L2+ vinculado ao hash da chamada) |
 
-Fase 2 entregue até aqui: processo por turno, mapeamento de eventos do
+Fase 2 entregue por completo: processo por turno, mapeamento de eventos do
 `stream-json`, morte do processo, timeout, saída enorme, cancelamento sem
 processo órfão, retomada após reinício do Core, conversa ponta a ponta com o
-`fake-claude` persistida no SQLite e o MCP Server local com
-`project_context` e `agent_session_status`. Pendente na fase: hooks
-`PreToolUse` com o Policy Engine mínimo.
+`fake-claude` persistida no SQLite, MCP Server local (`project_context` e
+`agent_session_status`), hooks `PreToolUse` com `ultron-hook` + Policy Engine
+(fail-closed, auditoria e timeout) e teste de camada fina garantindo que o modo
+Claude Code nunca invoca `LlmProvider`.
+
+Fase 3 entregue por completo: decodificadores SSE (Anthropic e OpenAI-compatible)
+com fixtures gravadas (texto, múltiplas tools, JSON fragmentado, raciocínio
+estendido, `max_tokens`, erros 401/429/5xx/truncado/vazio), `NativeEngine` com
+loop de ferramentas, limite de iterações, detecção de ciclos, backoff com
+`Retry-After` verificado via `ManualClock`, invariante de propriedade "nenhuma
+tool executa sem decisão `Allow` auditada do `PolicyEngine`", resistência a
+injeção em resultados de tool, cancelamento consistente, equivalência entre
+adaptadores Anthropic e OpenAI-compatible e troca de engine (Agent ↔ Native)
+na mesma sessão preservando histórico e auditoria.
 
 Migrações SQL ficam em `resources/migrations/`. Uma migração publicada nunca é editada: crie uma nova.
 
 ## Comandos
 
 ```powershell
-cargo test --workspace              # suíte padrão: determinística e offline
-cargo nextest run                   # runner padrão (requer: cargo install cargo-nextest --locked)
+cargo test --workspace              # suíte padrão Rust: determinística e offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
+
+pnpm --dir apps/desktop test        # suíte Vitest da interface 3D
+pnpm --dir apps/desktop build       # build de produção (tsc + Vite)
+pnpm --dir apps/desktop dev         # iniciar a interface futurista em http://localhost:1420
 ```
 
 Os testes de contrato do Claude Code usam o binário `fake-claude` (crate

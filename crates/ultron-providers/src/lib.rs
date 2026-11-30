@@ -5,9 +5,21 @@
 
 mod agent;
 mod claude_code;
+mod kiro;
+mod llm;
+mod sse;
 
 pub use agent::{
     AgentCapabilities, AgentEvent, AgentEventSender, AgentEventStream, AgentMessage, AgentProvider,
     AgentSession, ProviderError, ProviderMode, ProviderResult, SessionConfig, event_channel,
 };
 pub use claude_code::{CLAUDE_CODE_ID, ClaudeCodeConfig, ClaudeCodeProvider};
+pub use kiro::{
+    KIRO_ACP_ID, KiroAcpConfig, KiroAcpProvider, KiroPermissionDecision, KiroPermissionHandler,
+    KiroPermissionRequest, NegotiationReport,
+};
+pub use llm::{
+    LlmError, LlmEvent, LlmEventSender, LlmEventStream, LlmMessage, LlmProvider, LlmRequest,
+    LlmResult, LlmRole, ModelCapabilities, StopReason, ToolUseCall, llm_event_channel,
+};
+pub use sse::{SseFixtureProvider, SseFormat, decode_anthropic_sse, decode_openai_sse};

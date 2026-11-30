@@ -9,10 +9,14 @@
 //! limite de processo é a autenticação local. Transporte em loopback com token
 //! e conformidade completa com a especificação ficam para a Fase 5 (TDD.md).
 
+mod client;
+mod loopback;
 mod scope;
 mod server;
 mod tools;
 
+pub use client::{ExternalToolSpec, McpClient, McpClientError};
+pub use loopback::{LoopbackError, LoopbackMcpServer};
 pub use scope::ProjectScope;
 pub use server::{BUILTIN_TOOLS, McpServer, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
 pub use tools::{

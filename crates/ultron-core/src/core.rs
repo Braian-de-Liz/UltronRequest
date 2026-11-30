@@ -30,7 +30,7 @@ impl CoreConfig {
 }
 
 /// O Core em execução.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct UltronCore {
     store: Store,
     bus: EventBus,
@@ -90,6 +90,10 @@ impl UltronCore {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    pub fn ports(&self) -> &Ports {
+        &self.ports
     }
 
     /// Identificador desta execução do Core (correlação dos eventos `system.*`).
