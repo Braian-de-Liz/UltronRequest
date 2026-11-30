@@ -6,6 +6,7 @@
 //! vault no contexto, operador de sistema e voz. Não depende de Tauri.
 
 mod app;
+mod approval_server;
 mod approvals;
 pub mod commands;
 pub mod config;

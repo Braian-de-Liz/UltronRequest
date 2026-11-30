@@ -17,7 +17,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ultron_security::{
-    JsonlAudit, PolicyConfig, PolicyDecision, PolicyEngine, PolicyRequest, ToolCall,
+    JsonlAudit, PolicyConfig, PolicyDecision, PolicyEngine, PolicyRequest, ToolCall, redact_json,
 };
 use uuid::Uuid;
 
@@ -25,6 +25,12 @@ const MAX_PAYLOAD_BYTES: u64 = 1 << 20;
 const DEFAULT_TIMEOUT_MS: u64 = 500;
 /// Variável com a sessão do Ultron, definida pelo provedor a cada turno.
 const SESSION_ENV: &str = "ULTRON_SESSION_ID";
+/// Endereço (`http://127.0.0.1:porta/approval`) e token do app para pedir
+/// aprovação ao humano. Sem eles, `RequireApproval` vira `ask` como antes.
+const APPROVAL_URL_ENV: &str = "ULTRON_APPROVAL_URL";
+const APPROVAL_TOKEN_ENV: &str = "ULTRON_APPROVAL_TOKEN";
+const APPROVAL_TIMEOUT_ENV: &str = "ULTRON_APPROVAL_TIMEOUT_SECS";
+const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 300;
 
 #[derive(Debug, Deserialize)]
 struct HookPayload {
@@ -165,6 +171,8 @@ fn decide(args: &Args) -> Result<PolicyDecision, &'static str> {
     let audit = JsonlAudit::open(&args.audit).map_err(|_| "auditoria indisponível")?;
     let mut engine = PolicyEngine::try_new(config, audit).map_err(|_| "política indisponível")?;
 
+    let tool_name = payload.tool_name.clone();
+    let redacted_input = redact_json(&payload.tool_input);
     let request = PolicyRequest::parse(ToolCall {
         session_id: args.session,
         provider_id: args.provider.clone(),
@@ -183,7 +191,82 @@ fn decide(args: &Args) -> Result<PolicyDecision, &'static str> {
         // O prazo estourou depois da auditoria: a execução continua negada.
         return Ok(PolicyDecision::deny("prazo esgotado"));
     }
+
+    // Pede ao humano pelo app (modal do Ultron), quando o app oferece.
+    if let PolicyDecision::RequireApproval { reason, .. } = &decision
+        && let (Ok(url), Ok(token)) = (
+            std::env::var(APPROVAL_URL_ENV),
+            std::env::var(APPROVAL_TOKEN_ENV),
+        )
+    {
+        let body = json!({
+            "session_id": args.session,
+            "provider_id": args.provider,
+            "tool": tool_name,
+            "input": redacted_input,
+            "call_hash": request.call_hash(),
+            "reason": reason,
+        });
+        let wait = std::env::var(APPROVAL_TIMEOUT_ENV)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS);
+        // Qualquer falha (app fora, prazo, resposta estranha) nega.
+        return Ok(
+            match ask_app(&url, &token, &body, Duration::from_secs(wait)) {
+                Some((true, approval_id)) => {
+                    match engine.grant_pending_approval(
+                        &request,
+                        approval_id,
+                        Utc::now(),
+                        chrono::Duration::minutes(5),
+                    ) {
+                        Some(_) => engine.decide(&request, Utc::now()),
+                        None => {
+                            PolicyDecision::deny("aprovação não corresponde à chamada pendente")
+                        }
+                    }
+                }
+                Some((false, _)) => PolicyDecision::deny("negado pelo usuário"),
+                None => PolicyDecision::deny("aprovação indisponível ou expirada"),
+            },
+        );
+    }
     Ok(decision)
+}
+
+/// POST no servidor de aprovação do app (só loopback, HTTP/1.1 simples).
+/// Devolve `(aprovado, id da aprovação)`.
+fn ask_app(url: &str, token: &str, body: &Value, wait: Duration) -> Option<(bool, Uuid)> {
+    use std::net::{SocketAddr, TcpStream};
+    let rest = url.strip_prefix("http://")?;
+    let (host, path) = rest.split_once('/').map_or((rest, "/"), |(h, p)| (h, p));
+    let addr: SocketAddr = host.parse().ok()?;
+    if !addr.ip().is_loopback() {
+        return None;
+    }
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok()?;
+    stream.set_read_timeout(Some(wait)).ok()?;
+    let payload = body.to_string();
+    let request = format!(
+        "POST /{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).ok()?;
+    let (head, body) = response.split_once("\r\n\r\n")?;
+    if !head.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(body.trim()).ok()?;
+    let approved = value.get("approved")?.as_bool()?;
+    let id = value
+        .get("approval_id")
+        .and_then(Value::as_str)
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .unwrap_or_else(Uuid::now_v7);
+    Some((approved, id))
 }
 
 fn hook_output(decision: &PolicyDecision) -> Value {

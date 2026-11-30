@@ -387,6 +387,19 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
     let mcp_url = status.mcp.clone().unwrap();
 
     let session = app.create_session("claude").await.unwrap();
+    // O usuário nega o Bash no modal do Ultron.
+    let mut events = app.subscribe();
+    let ui = app.clone();
+    let asked = tokio::spawn(async move {
+        while let Ok(event) = events.recv().await {
+            if event.event_type == types::APPROVAL_REQUESTED {
+                let p = ui.pending_approvals();
+                assert!(ui.resolve_approval(p[0].id, false));
+                return (p[0].tool.clone(), p[0].provider_id.clone());
+            }
+        }
+        (String::new(), String::new())
+    });
     let turn = app
         .send(session.id, "claude-code", "leia a.rs")
         .await
@@ -396,6 +409,11 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
     // Hook real: Read (L0) passou, Bash (L2 no Assisted) não executou.
     assert!(allowed.exists(), "Read deveria ter passado pelo hook");
     assert!(!blocked.exists(), "Bash nunca pode executar sem aprovação");
+    assert_eq!(
+        asked.await.unwrap(),
+        ("Bash".to_owned(), "claude-code".to_owned()),
+        "o pedido do hook chegou ao modal do Ultron"
+    );
 
     // A auditoria do hook caiu na sessão certa do Ultron (via env).
     let audit_text = std::fs::read_to_string(data.join("policy-audit.jsonl")).unwrap();
@@ -601,4 +619,71 @@ async fn acting_on_other_windows_always_requires_approval_even_in_sandbox() {
         .map(|t| t["function"]["name"].as_str().unwrap().to_owned())
         .collect();
     assert!(tools.contains(&"click_element".to_owned()));
+}
+
+#[tokio::test]
+async fn claude_code_command_runs_only_after_approval_in_the_ultron_modal() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let ran = dir.path().join("bash-ran");
+    let script = FakeClaudeScript::new()
+        .init()
+        .pretooluse(
+            "t1",
+            "Bash",
+            json!({ "command": "touch x" }),
+            Some(&ran),
+            None,
+        )
+        .text_delta("Rodei o comando.")
+        .result("Rodei o comando.")
+        .write(dir.path())
+        .unwrap();
+    let mut config = AppConfig {
+        project_root: Some(project),
+        ..AppConfig::default()
+    };
+    config.claude.executable = Some(fake_claude_path());
+    config.claude.hook_executable = Some(ultron_hook_path());
+    config.claude.env.insert(
+        "ULTRON_FAKE_CLAUDE_SCRIPT".into(),
+        script.to_string_lossy().into_owned(),
+    );
+    let data = dir.path().join("dados");
+    let app = UltronApp::start(config, &data).await.unwrap();
+    assert!(
+        app.status().providers[0]
+            .detail
+            .contains("aprovação pelo Ultron"),
+        "{}",
+        app.status().providers[0].detail
+    );
+    let session = app.create_session("aprovar claude").await.unwrap();
+
+    let mut events = app.subscribe();
+    let ui = app.clone();
+    let ran_check = ran.clone();
+    tokio::spawn(async move {
+        while let Ok(event) = events.recv().await {
+            if event.event_type == types::APPROVAL_REQUESTED {
+                // Antes do clique, nada executou.
+                assert!(!ran_check.exists());
+                let p = ui.pending_approvals();
+                assert_eq!(p[0].session_id, session.id);
+                assert!(ui.resolve_approval(p[0].id, true));
+            }
+        }
+    });
+    let turn = app.send(session.id, "claude-code", "rode").await.unwrap();
+    assert_eq!(turn.reply, "Rodei o comando.");
+    assert!(ran.exists(), "aprovado no modal, o Bash roda");
+
+    let audit = std::fs::read_to_string(data.join("policy-audit.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(audit.lines().last().unwrap()).unwrap();
+    assert_eq!(last["decision"], "allow");
+    assert!(
+        last["approval_id"].is_string(),
+        "o allow consumiu a aprovação: {last}"
+    );
 }

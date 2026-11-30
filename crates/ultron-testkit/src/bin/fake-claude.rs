@@ -219,7 +219,12 @@ fn find_pretooluse_hook(settings_files: &[String]) -> Option<HookCommand> {
                             .collect()
                     })
                     .unwrap_or_default();
-                let timeout_ms = hook.get("timeout_ms").and_then(Value::as_u64);
+                let timeout_ms = hook.get("timeout_ms").and_then(Value::as_u64).or_else(|| {
+                    // Como no CLI real: "timeout" em segundos.
+                    hook.get("timeout")
+                        .and_then(Value::as_u64)
+                        .map(|s| s * 1000)
+                });
                 return Some(HookCommand {
                     command: command.to_owned(),
                     args,

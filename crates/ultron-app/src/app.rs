@@ -24,6 +24,7 @@ use ultron_security::{
 };
 use uuid::Uuid;
 
+use crate::approval_server::{ApprovalServer, start_approval_server};
 use crate::approvals::UiApprovalGate;
 use crate::config::{AppConfig, NativeApi};
 use crate::dto::{
@@ -46,6 +47,8 @@ Escrever arquivos e abrir programas passam pela aprovação do usuário; \
 se ele negar, explique o que faria e não tente contornar.";
 
 const POLICY_AUDIT_FILE: &str = "policy-audit.jsonl";
+/// Quanto um comando do Claude Code espera pela decisão humana.
+const APPROVAL_WAIT_SECS: u64 = 300;
 
 type NativeAudit = JsonlAudit<File>;
 
@@ -82,6 +85,7 @@ struct Inner {
     profile: Mutex<AutonomyProfile>,
     claude_policy: Option<PathBuf>,
     mcp: Option<McpHandle>,
+    _approval_server: Option<ApprovalServer>,
     stt: Option<CommandStt>,
     tts: Option<Arc<CommandTts>>,
 }
@@ -243,6 +247,7 @@ impl UltronApp {
 
         // Claude Code
         let mut claude_policy = None;
+        let mut approval_server = None;
         if config.claude.enabled {
             // Caminho explícito é respeitado: se não existe, não cai no PATH.
             let exe = match &config.claude.executable {
@@ -285,6 +290,8 @@ impl UltronApp {
                                     "hooks": [{
                                         "type": "command",
                                         "command": hook.to_string_lossy(),
+                                        // Segundos: o hook pode esperar o humano.
+                                        "timeout": APPROVAL_WAIT_SECS + 30,
                                         "args": [
                                             "pretooluse",
                                             "--policy", policy_path.to_string_lossy(),
@@ -305,6 +312,32 @@ impl UltronApp {
                         claude.settings_files.push(settings_path);
                         claude_policy = Some(policy_path);
                         detail.push("política do Ultron via hook");
+                        // Pedidos de aprovação do hook chegam ao modal do Ultron.
+                        match start_approval_server(
+                            core.clone(),
+                            approvals.clone(),
+                            std::time::Duration::from_secs(APPROVAL_WAIT_SECS),
+                        )
+                        .await
+                        {
+                            Ok(server) => {
+                                claude.env.push((
+                                    String::from("ULTRON_APPROVAL_URL"),
+                                    server.url.clone(),
+                                ));
+                                claude.env.push((
+                                    String::from("ULTRON_APPROVAL_TOKEN"),
+                                    server.token.clone(),
+                                ));
+                                claude.env.push((
+                                    String::from("ULTRON_APPROVAL_TIMEOUT_SECS"),
+                                    APPROVAL_WAIT_SECS.to_string(),
+                                ));
+                                approval_server = Some(server);
+                                detail.push("aprovação pelo Ultron");
+                            }
+                            Err(err) => tracing::warn!(%err, "servidor de aprovação não subiu"),
+                        }
                     } else {
                         detail.push("sem ultron-hook: usa as permissões do próprio Claude Code");
                     }
@@ -512,6 +545,7 @@ impl UltronApp {
                 vault_status,
                 claude_policy,
                 mcp,
+                _approval_server: approval_server,
                 stt,
                 tts,
             }),
