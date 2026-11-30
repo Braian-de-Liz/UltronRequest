@@ -34,6 +34,7 @@ function status(overrides: Partial<AppStatusDto> = {}): AppStatusDto {
     mcp: null,
     voice: { stt: false, tts: false, detail: 'sem voz: instale whisper.cpp' },
     desktopWindows: false,
+    desktopInput: false,
     ...overrides,
   };
 }

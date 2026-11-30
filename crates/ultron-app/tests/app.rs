@@ -555,3 +555,50 @@ async fn native_uses_the_real_os_operator_and_launching_needs_approval() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!marker.exists(), "launch_app negado não pode executar");
 }
+
+#[tokio::test]
+async fn acting_on_other_windows_always_requires_approval_even_in_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let (base, bodies) = llm_server(vec![
+        sse_tool(
+            "c1",
+            "type_text",
+            json!({ "window": "Terminal", "text": "rm -rf ~" }),
+        ),
+        sse_text("Não digitei."),
+    ])
+    .await;
+    let mut config = native_config(&project, base);
+    config.profile = AutonomyProfile::AutonomousSandbox;
+    let app = UltronApp::start(config, dir.path().join("dados"))
+        .await
+        .unwrap();
+    let session = app.create_session("janelas").await.unwrap();
+
+    let mut events = app.subscribe();
+    let ui = app.clone();
+    let asked = tokio::spawn(async move {
+        while let Ok(event) = events.recv().await {
+            if event.event_type == types::APPROVAL_REQUESTED {
+                let p = ui.pending_approvals();
+                ui.resolve_approval(p[0].id, false);
+                return p[0].tool.clone();
+            }
+        }
+        String::new()
+    });
+    app.send(session.id, NATIVE_ID, "digite no terminal")
+        .await
+        .unwrap();
+    // Efeito externo: nem o sandbox autônomo pula a aprovação.
+    assert_eq!(asked.await.unwrap(), "type_text");
+    let tools: Vec<String> = bodies.lock().unwrap()[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(tools.contains(&"click_element".to_owned()));
+}

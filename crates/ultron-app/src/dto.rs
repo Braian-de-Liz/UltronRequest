@@ -94,6 +94,8 @@ pub struct AppStatus {
     pub mcp: Option<String>,
     pub voice: VoiceStatus,
     pub desktop_windows: bool,
+    /// Dá para digitar e clicar em outras janelas neste sistema.
+    pub desktop_input: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

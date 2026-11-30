@@ -27,6 +27,8 @@ pub const LIST_PROCESSES: &str = "list_processes";
 pub const LIST_WINDOWS: &str = "list_windows";
 pub const FOCUS_WINDOW: &str = "focus_window";
 pub const LAUNCH_APP: &str = "launch_app";
+pub const TYPE_TEXT: &str = "type_text";
+pub const CLICK_ELEMENT: &str = "click_element";
 
 const MAX_READ_BYTES: usize = 64 * 1024;
 const MAX_FILE_FOR_SEARCH: u64 = 1024 * 1024;
@@ -60,6 +62,9 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         rule(LIST_WINDOWS, RiskLevel::L0, false),
         rule(FOCUS_WINDOW, RiskLevel::L1, false),
         rule(LAUNCH_APP, RiskLevel::L2, false),
+        // Agir em outra janela pode enviar, apagar ou comprar: sempre aprovação.
+        rule(TYPE_TEXT, RiskLevel::L2, true),
+        rule(CLICK_ELEMENT, RiskLevel::L2, true),
     ]
 }
 
@@ -340,6 +345,25 @@ impl AppTools {
                 let pid = os.launch_app(app, &args).map_err(|e| e.to_string())?;
                 Ok(format!("{app} iniciado (pid {pid})"))
             }
+            TYPE_TEXT => {
+                let window = str_field(input, "window")?;
+                let text = input
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| String::from("campo obrigatório 'text' ausente"))?;
+                os.type_text(window, text).map_err(|e| e.to_string())?;
+                Ok(format!(
+                    "digitado em {window}: {} caracteres",
+                    text.chars().count()
+                ))
+            }
+            CLICK_ELEMENT => {
+                let window = str_field(input, "window")?;
+                let element = str_field(input, "element")?;
+                os.click_element(window, element)
+                    .map_err(|e| e.to_string())?;
+                Ok(format!("clicado: {element} em {window}"))
+            }
             _ => Err(format!("ferramenta desconhecida: {tool}")),
         }
     }
@@ -375,9 +399,8 @@ impl ToolRuntime for AppTools {
             WRITE_FILE => this.write_file(&input),
             VAULT_SEARCH => this.vault_search(&input),
             VAULT_READ => this.vault_read(&input),
-            LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | LAUNCH_APP => {
-                this.os_call(&tool, &input)
-            }
+            LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | LAUNCH_APP | TYPE_TEXT
+            | CLICK_ELEMENT => this.os_call(&tool, &input),
             other => Err(format!("ferramenta desconhecida: {other}")),
         })
         .await
@@ -472,6 +495,30 @@ impl ToolRuntime for AppTools {
                         "args": { "type": "array", "items": { "type": "string" } },
                     },
                     "required": ["app"],
+                }),
+            ));
+            defs.push(def(
+                TYPE_TEXT,
+                "Digita um texto na janela indicada (id ou parte do título). Pede aprovação.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "window": { "type": "string" },
+                        "text": { "type": "string" },
+                    },
+                    "required": ["window", "text"],
+                }),
+            ));
+            defs.push(def(
+                CLICK_ELEMENT,
+                "Clica num botão ou controle pelo nome visível, ou em \"x,y\" dentro da janela. Pede aprovação.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "window": { "type": "string" },
+                        "element": { "type": "string" },
+                    },
+                    "required": ["window", "element"],
                 }),
             ));
         }

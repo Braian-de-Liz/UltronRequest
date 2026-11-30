@@ -547,6 +547,7 @@ impl UltronApp {
                 },
             },
             desktop_windows: NativeOsOperator::can_list_windows(),
+            desktop_input: NativeOsOperator::can_drive_input(),
         }
     }
 

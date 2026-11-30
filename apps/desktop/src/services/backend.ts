@@ -28,6 +28,7 @@ export interface AppStatusDto {
   mcp: string | null;
   voice: { stt: boolean; tts: boolean; detail: string };
   desktopWindows: boolean;
+  desktopInput: boolean;
 }
 
 export interface SessionDto {
