@@ -1,0 +1,889 @@
+//! `UltronApp`: o que a interface chama. Sobe o Core com dados persistentes,
+//! registra os provedores encontrados na máquina e liga memória, MCP,
+//! operador de sistema e voz. Nada aqui depende de Tauri: o app desktop e a
+//! ponte HTTP de desenvolvimento são cascas finas por cima.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use ultron_core::{
+    CoreConfig, CoreError, NativeConfig, NativeEngine, NativeError, Ports, UltronCore,
+};
+use ultron_desktop::NativeOsOperator;
+use ultron_events::{Subscriber, types};
+use ultron_providers::{
+    CLAUDE_CODE_ID, ClaudeCodeConfig, ClaudeCodeProvider, HttpLlmConfig, HttpLlmProvider,
+    KIRO_ACP_ID, KiroAcpConfig, KiroAcpProvider,
+};
+use ultron_security::{
+    AutonomyProfile, JsonlAudit, PolicyConfig, PolicyEngine, RiskLevel, ToolRule,
+};
+use uuid::Uuid;
+
+use crate::approvals::UiApprovalGate;
+use crate::config::{AppConfig, NativeApi};
+use crate::dto::{
+    AppStatus, ApprovalDto, AuditDto, GraphDto, GraphEdgeDto, GraphNodeDto, MessageDto,
+    ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent, VaultStatus, VoiceStatus,
+};
+use crate::memory::{McpHandle, SharedVault, VaultContext, open_vault, start_mcp, write_private};
+use crate::tools::{AppTools, default_tool_rules};
+use crate::voice::{CommandStt, CommandTts, decode_wav, detect_tts, speak_blocking};
+
+/// Id do motor Nativo na interface.
+pub const NATIVE_ID: &str = "native-engine";
+
+/// Persona e regras do motor Nativo (achado A8).
+pub const PERSONA: &str = "Você é o Ultron, um assistente que roda no computador do usuário. \
+Responda em português do Brasil, de forma direta e sem enrolação. \
+Use as ferramentas para olhar o projeto e a memória em vez de supor. \
+Nunca diga que fez algo que não fez: se uma ferramenta falhou ou foi negada, diga isso. \
+Escrever arquivos e abrir programas passam pela aprovação do usuário; \
+se ele negar, explique o que faria e não tente contornar.";
+
+const POLICY_AUDIT_FILE: &str = "policy-audit.jsonl";
+
+type NativeAudit = JsonlAudit<File>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error(transparent)]
+    Core(#[from] CoreError),
+    #[error(transparent)]
+    Native(#[from] NativeError),
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Clone)]
+pub struct UltronApp {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    core: UltronCore,
+    config: AppConfig,
+    data_dir: PathBuf,
+    root: PathBuf,
+    providers: Vec<ProviderDto>,
+    native: Option<Arc<NativeEngine<NativeAudit>>>,
+    native_cancels: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
+    approvals: Arc<UiApprovalGate>,
+    vault: Option<SharedVault>,
+    vault_status: VaultStatus,
+    profile: Mutex<AutonomyProfile>,
+    claude_policy: Option<PathBuf>,
+    mcp: Option<McpHandle>,
+    stt: Option<CommandStt>,
+    tts: Option<Arc<CommandTts>>,
+}
+
+impl std::fmt::Debug for UltronApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UltronApp")
+            .field("data_dir", &self.inner.data_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Procura um executável no PATH.
+pub fn which(program: &str) -> Option<PathBuf> {
+    let candidate = Path::new(program);
+    if candidate.components().count() > 1 {
+        return candidate.is_file().then(|| candidate.to_path_buf());
+    }
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).find_map(|dir| {
+        let plain = dir.join(program);
+        if plain.is_file() {
+            return Some(plain);
+        }
+        let exe = dir.join(format!("{program}.exe"));
+        exe.is_file().then_some(exe)
+    })
+}
+
+/// Regras da política para as ferramentas do Claude Code, aplicadas pelo
+/// `ultron-hook` antes de cada uso.
+pub fn claude_tool_rules() -> Vec<ToolRule> {
+    let rule = |tool: &str, risk: RiskLevel, external_effect: bool| ToolRule {
+        tool: tool.to_owned(),
+        risk,
+        external_effect,
+    };
+    let mut rules = vec![
+        rule("Read", RiskLevel::L0, false),
+        rule("Glob", RiskLevel::L0, false),
+        rule("Grep", RiskLevel::L0, false),
+        rule("LS", RiskLevel::L0, false),
+        rule("TodoWrite", RiskLevel::L0, false),
+        rule("Task", RiskLevel::L1, false),
+        rule("WebFetch", RiskLevel::L1, false),
+        rule("WebSearch", RiskLevel::L1, false),
+        rule("Edit", RiskLevel::L2, false),
+        rule("MultiEdit", RiskLevel::L2, false),
+        rule("Write", RiskLevel::L2, false),
+        rule("NotebookEdit", RiskLevel::L2, false),
+        rule("Bash", RiskLevel::L2, false),
+    ];
+    for tool in [
+        crate::tools::VAULT_SEARCH,
+        crate::tools::VAULT_READ,
+        ultron_mcp::PROJECT_CONTEXT,
+        ultron_mcp::AGENT_SESSION_STATUS,
+    ] {
+        rules.push(rule(&format!("mcp__ultron__{tool}"), RiskLevel::L0, false));
+    }
+    rules
+}
+
+fn profile_str(profile: AutonomyProfile) -> &'static str {
+    match profile {
+        AutonomyProfile::Observer => "observer",
+        AutonomyProfile::Assisted => "assisted",
+        AutonomyProfile::TrustedProject => "trusted_project",
+        AutonomyProfile::AutonomousSandbox => "autonomous_sandbox",
+    }
+}
+
+pub fn parse_profile(text: &str) -> Option<AutonomyProfile> {
+    serde_json::from_value(Value::String(text.to_owned())).ok()
+}
+
+impl UltronApp {
+    /// Sobe tudo. Nada opcional derruba o app: o que falta aparece no status.
+    pub async fn start(config: AppConfig, data_dir: impl Into<PathBuf>) -> Result<Self, AppError> {
+        let data_dir: PathBuf = data_dir.into();
+        std::fs::create_dir_all(&data_dir)?;
+        let root = match &config.project_root {
+            Some(root) => root.clone(),
+            None => std::env::current_dir()?,
+        };
+        let root = std::fs::canonicalize(&root).map_err(|e| {
+            AppError::Invalid(format!(
+                "pasta do projeto inválida ({}): {e}",
+                root.display()
+            ))
+        })?;
+
+        let mut core_config = CoreConfig::new(&data_dir);
+        core_config.turn_timeout =
+            std::time::Duration::from_secs(config.claude.turn_timeout_secs.max(30));
+        let core = UltronCore::start(core_config, Ports::default()).await?;
+        let approvals = Arc::new(UiApprovalGate::new());
+        let mut providers = Vec::new();
+
+        // Memória
+        let (vault, vault_status) = match &config.vault_root {
+            None => (
+                None,
+                VaultStatus {
+                    configured: false,
+                    available: false,
+                    notes: 0,
+                    detail: String::from("nenhum vault configurado (ULTRON_VAULT)"),
+                },
+            ),
+            Some(vault_root) => {
+                let index = data_dir.join("vault-index.db");
+                let vault_root = vault_root.clone();
+                match tokio::task::spawn_blocking(move || open_vault(&vault_root, &index))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+                {
+                    Ok((vault, notes)) => (
+                        Some(vault),
+                        VaultStatus {
+                            configured: true,
+                            available: true,
+                            notes,
+                            detail: format!("{notes} notas indexadas"),
+                        },
+                    ),
+                    Err(err) => (
+                        None,
+                        VaultStatus {
+                            configured: true,
+                            available: false,
+                            notes: 0,
+                            detail: err,
+                        },
+                    ),
+                }
+            }
+        };
+
+        // MCP para agentes externos
+        let mcp = if config.claude.enabled && config.claude.mcp {
+            match start_mcp(
+                core.store().clone(),
+                &config.project_name,
+                vault.clone(),
+                &data_dir,
+            )
+            .await
+            {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    tracing::warn!(%err, "MCP do Ultron não subiu");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        // Claude Code
+        let mut claude_policy = None;
+        if config.claude.enabled {
+            // Caminho explícito é respeitado: se não existe, não cai no PATH.
+            let exe = match &config.claude.executable {
+                Some(p) => which(&p.to_string_lossy()),
+                None => which("claude"),
+            };
+            match exe {
+                None => providers.push(ProviderDto {
+                    id: CLAUDE_CODE_ID.to_owned(),
+                    name: String::from("Claude Code"),
+                    kind: String::from("agent"),
+                    available: false,
+                    detail: String::from("CLI `claude` não encontrado no PATH"),
+                    model: None,
+                }),
+                Some(executable) => {
+                    let mut claude = ClaudeCodeConfig {
+                        executable,
+                        working_dir: Some(root.clone()),
+                        turn_timeout: std::time::Duration::from_secs(
+                            config.claude.turn_timeout_secs.max(30),
+                        ),
+                        ..ClaudeCodeConfig::default()
+                    };
+                    let mut detail = Vec::new();
+                    let hook = config
+                        .claude
+                        .hook_executable
+                        .clone()
+                        .filter(|p| p.is_file())
+                        .or_else(sibling_hook)
+                        .or_else(|| which("ultron-hook"));
+                    if let Some(hook) = hook {
+                        let policy_path = data_dir.join("claude-policy.json");
+                        write_claude_policy(&policy_path, config.profile)?;
+                        let settings = json!({
+                            "hooks": {
+                                "PreToolUse": [{
+                                    "matcher": "*",
+                                    "hooks": [{
+                                        "type": "command",
+                                        "command": hook.to_string_lossy(),
+                                        "args": [
+                                            "pretooluse",
+                                            "--policy", policy_path.to_string_lossy(),
+                                            "--audit", data_dir.join(POLICY_AUDIT_FILE).to_string_lossy(),
+                                            "--root", root.to_string_lossy(),
+                                            "--project", config.project_name,
+                                            "--provider", CLAUDE_CODE_ID,
+                                        ],
+                                    }],
+                                }],
+                            },
+                        });
+                        let settings_path = data_dir.join("claude-settings.json");
+                        std::fs::write(
+                            &settings_path,
+                            serde_json::to_vec_pretty(&settings).unwrap_or_default(),
+                        )?;
+                        claude.settings_files.push(settings_path);
+                        claude_policy = Some(policy_path);
+                        detail.push("política do Ultron via hook");
+                    } else {
+                        detail.push("sem ultron-hook: usa as permissões do próprio Claude Code");
+                    }
+                    if let Some(mcp) = &mcp {
+                        claude.extra_args.push(String::from("--mcp-config"));
+                        claude
+                            .extra_args
+                            .push(mcp.config_path.to_string_lossy().into_owned());
+                        detail.push("memória via MCP");
+                    }
+                    claude.env.push((
+                        String::from("ULTRON_PROJECT_ROOT"),
+                        root.to_string_lossy().into_owned(),
+                    ));
+                    claude.env.extend(
+                        config
+                            .claude
+                            .env
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone())),
+                    );
+                    let provider = Arc::new(ClaudeCodeProvider::new(claude));
+                    let (available, detail) = match core.chat().register_agent(provider).await {
+                        Ok(_) => (true, detail.join(" · ")),
+                        Err(err) => (false, err.to_string()),
+                    };
+                    providers.push(ProviderDto {
+                        id: CLAUDE_CODE_ID.to_owned(),
+                        name: String::from("Claude Code"),
+                        kind: String::from("agent"),
+                        available,
+                        detail,
+                        model: None,
+                    });
+                }
+            }
+        }
+
+        // Kiro
+        if config.kiro.enabled {
+            let binary = match &config.kiro.binary {
+                Some(p) => which(&p.to_string_lossy()),
+                None => which("kiro-cli"),
+            };
+            let (available, detail) = match binary {
+                None => (false, String::from("binário do Kiro não encontrado")),
+                Some(binary) => {
+                    let provider = Arc::new(KiroAcpProvider::new(
+                        KiroAcpConfig::new(binary).with_args(config.kiro.args.clone()),
+                    ));
+                    match core.chat().register_agent(provider).await {
+                        Ok(_) => (true, String::from("ACP negociado")),
+                        Err(err) => (false, err.to_string()),
+                    }
+                }
+            };
+            providers.push(ProviderDto {
+                id: KIRO_ACP_ID.to_owned(),
+                name: String::from("Kiro ACP"),
+                kind: String::from("agent"),
+                available,
+                detail,
+                model: None,
+            });
+        }
+
+        // Motor Nativo
+        let mut native = None;
+        let os = Arc::new(NativeOsOperator::new());
+        if let Some(settings) = &config.native {
+            let key = settings
+                .api_key_env
+                .as_deref()
+                .and_then(|var| std::env::var(var).ok())
+                .filter(|k| !k.trim().is_empty());
+            let built = match settings.api {
+                NativeApi::Anthropic => match key {
+                    None => Err(format!(
+                        "defina {} para usar a API da Anthropic",
+                        settings
+                            .api_key_env
+                            .as_deref()
+                            .unwrap_or("ANTHROPIC_API_KEY")
+                    )),
+                    Some(key) => {
+                        let mut http = HttpLlmConfig::anthropic(key);
+                        if let Some(base) = &settings.base_url {
+                            http.base_url = base.clone();
+                        }
+                        Ok(http)
+                    }
+                },
+                NativeApi::OpenaiCompatible => {
+                    let mut http = HttpLlmConfig::openai_compatible(
+                        "openai-compatible",
+                        settings
+                            .base_url
+                            .clone()
+                            .unwrap_or_else(|| String::from("http://localhost:11434/v1")),
+                    );
+                    http.api_key = key;
+                    Ok(http)
+                }
+            };
+            let detail = match built
+                .and_then(|http| HttpLlmProvider::new(http).map_err(|e| e.to_string()))
+            {
+                Err(err) => err,
+                Ok(llm) => {
+                    let mut tools = AppTools::new(&root).with_os(os.clone());
+                    if let Some(vault) = &vault {
+                        tools = tools.with_vault(vault.clone(), None);
+                    }
+                    let audit = JsonlAudit::open(&data_dir.join(POLICY_AUDIT_FILE))?;
+                    let policy = PolicyEngine::new(
+                        PolicyConfig {
+                            profile: config.profile,
+                            rules: default_tool_rules(),
+                        },
+                        audit,
+                    );
+                    let mut native_config = NativeConfig::new(settings.model.clone(), &root);
+                    native_config.project = config.project_name.clone();
+                    native_config.system_prompt = Some(String::from(PERSONA));
+                    native_config.max_tokens = settings.max_tokens;
+                    let mut engine = NativeEngine::new(
+                        core.clone(),
+                        Arc::new(llm),
+                        Arc::new(tools),
+                        policy,
+                        native_config,
+                    )
+                    .with_approval_gate(approvals.clone());
+                    if let Some(vault) = &vault {
+                        engine = engine
+                            .with_context_provider(Arc::new(VaultContext::new(vault.clone())));
+                    }
+                    native = Some(Arc::new(engine));
+                    String::new()
+                }
+            };
+            providers.push(ProviderDto {
+                id: NATIVE_ID.to_owned(),
+                name: String::from("Native Engine"),
+                kind: String::from("native"),
+                available: native.is_some(),
+                detail: if native.is_some() {
+                    match settings.api {
+                        NativeApi::Anthropic => String::from("API da Anthropic"),
+                        NativeApi::OpenaiCompatible => String::from("API compatível com OpenAI"),
+                    }
+                } else {
+                    detail
+                },
+                model: Some(settings.model.clone()),
+            });
+        } else {
+            providers.push(ProviderDto {
+                id: NATIVE_ID.to_owned(),
+                name: String::from("Native Engine"),
+                kind: String::from("native"),
+                available: false,
+                detail: String::from(
+                    "configure ANTHROPIC_API_KEY ou ULTRON_NATIVE_API=ollama para ligar",
+                ),
+                model: None,
+            });
+        }
+
+        // Voz
+        let stt_command = config.voice.stt_command.clone().or_else(|| {
+            let model = std::env::var("ULTRON_WHISPER_MODEL").ok()?;
+            let bin = which("whisper-cli")?;
+            Some(vec![
+                bin.to_string_lossy().into_owned(),
+                "-m".into(),
+                model,
+                "-l".into(),
+                "pt".into(),
+                "-nt".into(),
+                "-f".into(),
+                "{input}".into(),
+            ])
+        });
+        let stt = stt_command.map(|cmd| CommandStt::new(cmd, data_dir.join("voice-tmp")));
+        let tts = config
+            .voice
+            .tts_command
+            .clone()
+            .or_else(detect_tts)
+            .map(|cmd| Arc::new(CommandTts::new(cmd)));
+
+        Ok(Self {
+            inner: Arc::new(Inner {
+                core,
+                profile: Mutex::new(config.profile),
+                config,
+                data_dir,
+                root,
+                providers,
+                native,
+                native_cancels: Mutex::new(HashMap::new()),
+                approvals,
+                vault,
+                vault_status,
+                claude_policy,
+                mcp,
+                stt,
+                tts,
+            }),
+        })
+    }
+
+    pub fn core(&self) -> &UltronCore {
+        &self.inner.core
+    }
+
+    pub fn status(&self) -> AppStatus {
+        let i = &self.inner;
+        AppStatus {
+            project: i.config.project_name.clone(),
+            project_root: i.root.to_string_lossy().into_owned(),
+            data_dir: i.data_dir.to_string_lossy().into_owned(),
+            profile: profile_str(self.profile()).to_owned(),
+            providers: i.providers.clone(),
+            vault: i.vault_status.clone(),
+            mcp: i.mcp.as_ref().map(|m| format!("http://{}/mcp", m.addr)),
+            voice: VoiceStatus {
+                stt: i.stt.is_some(),
+                tts: i.tts.is_some(),
+                detail: match (i.stt.is_some(), i.tts.is_some()) {
+                    (true, true) => String::from("microfone e fala ativos"),
+                    (false, true) => String::from(
+                        "fala ativa; para ouvir, instale whisper.cpp e defina ULTRON_WHISPER_MODEL",
+                    ),
+                    (true, false) => String::from("microfone ativo; sem voz de saída no sistema"),
+                    (false, false) => String::from(
+                        "sem voz: instale whisper.cpp (ULTRON_WHISPER_MODEL) e espeak-ng",
+                    ),
+                },
+            },
+            desktop_windows: NativeOsOperator::can_list_windows(),
+        }
+    }
+
+    pub fn profile(&self) -> AutonomyProfile {
+        *self.inner.profile.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Troca o perfil de autonomia do Nativo e do hook do Claude Code.
+    pub fn set_profile(&self, profile: AutonomyProfile) -> Result<(), AppError> {
+        let i = &self.inner;
+        if let Some(native) = &i.native {
+            let audit = JsonlAudit::open(&i.data_dir.join(POLICY_AUDIT_FILE))?;
+            native.replace_policy(PolicyEngine::new(
+                PolicyConfig {
+                    profile,
+                    rules: default_tool_rules(),
+                },
+                audit,
+            ));
+        }
+        if let Some(path) = &i.claude_policy {
+            write_claude_policy(path, profile)?;
+        }
+        *i.profile.lock().unwrap_or_else(|e| e.into_inner()) = profile;
+        Ok(())
+    }
+
+    pub async fn sessions(&self) -> Result<Vec<SessionDto>, AppError> {
+        let mut sessions = self.inner.core.sessions().list().await?;
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        Ok(sessions.into_iter().map(SessionDto::from).collect())
+    }
+
+    pub async fn create_session(&self, title: &str) -> Result<SessionDto, AppError> {
+        let title = if title.trim().is_empty() {
+            "Nova conversa"
+        } else {
+            title.trim()
+        };
+        Ok(self.inner.core.sessions().create(title).await?.into())
+    }
+
+    pub async fn messages(&self, session_id: Uuid) -> Result<Vec<MessageDto>, AppError> {
+        Ok(self
+            .inner
+            .core
+            .chat()
+            .messages(session_id)
+            .await?
+            .into_iter()
+            .map(MessageDto::from)
+            .collect())
+    }
+
+    /// Envia a mensagem e espera o fim do turno. O texto chega antes, em
+    /// pedaços, pelos eventos (`subscribe`).
+    pub async fn send(
+        &self,
+        session_id: Uuid,
+        provider_id: &str,
+        text: &str,
+    ) -> Result<TurnDto, AppError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::Invalid(String::from("mensagem vazia")));
+        }
+        if provider_id == NATIVE_ID {
+            let engine = self.inner.native.clone().ok_or_else(|| {
+                AppError::Unavailable(String::from("o motor Nativo não está configurado"))
+            })?;
+            let (tx, rx) = watch::channel(false);
+            self.lock_cancels().insert(session_id, tx);
+            let result = engine.send_cancellable(session_id, text, rx).await;
+            self.lock_cancels().remove(&session_id);
+            return Ok(TurnDto {
+                reply: result?.reply,
+            });
+        }
+        let outcome = self
+            .inner
+            .core
+            .chat()
+            .send(session_id, provider_id, text)
+            .await?;
+        Ok(TurnDto {
+            reply: outcome.reply,
+        })
+    }
+
+    pub async fn cancel(&self, session_id: Uuid, provider_id: &str) -> Result<(), AppError> {
+        if provider_id == NATIVE_ID {
+            if let Some(tx) = self.lock_cancels().get(&session_id) {
+                let _ = tx.send(true);
+            }
+            return Ok(());
+        }
+        Ok(self
+            .inner
+            .core
+            .chat()
+            .cancel(session_id, provider_id)
+            .await?)
+    }
+
+    fn lock_cancels(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, watch::Sender<bool>>> {
+        self.inner
+            .native_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn pending_approvals(&self) -> Vec<ApprovalDto> {
+        self.inner
+            .approvals
+            .pending()
+            .into_iter()
+            .map(ApprovalDto::from)
+            .collect()
+    }
+
+    pub fn resolve_approval(&self, approval_id: Uuid, approved: bool) -> bool {
+        self.inner.approvals.resolve(approval_id, approved)
+    }
+
+    /// Eventos do Core para a interface (texto em streaming, ferramentas,
+    /// aprovações, fim de turno).
+    pub fn subscribe(&self) -> Subscriber {
+        self.inner.core.events().subscribe()
+    }
+
+    pub fn to_ui_event(event: &ultron_events::Event) -> UiEvent {
+        UiEvent::from(event)
+    }
+
+    /// Auditoria: decisões da política (Nativo e hook do Claude Code) e os
+    /// eventos relevantes do Core, do mais novo ao mais antigo.
+    pub async fn audit(&self, limit: usize) -> Result<Vec<AuditDto>, AppError> {
+        let mut out = Vec::new();
+        let path = self.inner.data_dir.join(POLICY_AUDIT_FILE);
+        if let Ok(text) = tokio::fs::read_to_string(&path).await {
+            for (n, line) in text.lines().enumerate() {
+                let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                let get = |k: &str| {
+                    entry
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                out.push(AuditDto {
+                    id: format!("policy-{n}"),
+                    timestamp: get("at"),
+                    kind: String::from("policy.decision"),
+                    provider_id: get("provider_id"),
+                    summary: format!("{} → {}", get("tool"), get("reason")),
+                    decision: Some(get("decision")),
+                });
+            }
+        }
+        for stored in self
+            .inner
+            .core
+            .store()
+            .list_events()
+            .await
+            .map_err(CoreError::from)?
+        {
+            let e = stored.event;
+            let summary = match e.event_type.as_str() {
+                types::SESSION_CREATED => format!(
+                    "sessão criada: {}",
+                    e.payload.get("title").and_then(Value::as_str).unwrap_or("")
+                ),
+                types::AGENT_TOOL_STARTED => format!(
+                    "ferramenta {}",
+                    e.payload.get("name").and_then(Value::as_str).unwrap_or("?")
+                ),
+                types::APPROVAL_REQUESTED => format!(
+                    "aprovação pedida: {}",
+                    e.payload.get("tool").and_then(Value::as_str).unwrap_or("?")
+                ),
+                types::APPROVAL_RESOLVED => format!(
+                    "aprovação: {}",
+                    e.payload
+                        .get("response")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?")
+                ),
+                types::AGENT_TURN_FAILED => format!(
+                    "turno falhou: {}",
+                    e.payload
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?")
+                ),
+                types::AGENT_TURN_CANCELLED => String::from("turno cancelado"),
+                types::AGENT_DIED => String::from("o agente encerrou no meio do turno"),
+                types::AGENT_TURN_COMPLETED => String::from("turno concluído"),
+                types::SYSTEM_STARTED => String::from("Ultron iniciado"),
+                _ => continue,
+            };
+            out.push(AuditDto {
+                id: e.event_id.to_string(),
+                timestamp: e.timestamp.to_rfc3339(),
+                kind: e.event_type.clone(),
+                provider_id: UiEvent::from(&e)
+                    .provider_id
+                    .unwrap_or_else(|| String::from("core")),
+                summary,
+                decision: None,
+            });
+        }
+        out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        out.truncate(limit.max(1));
+        Ok(out)
+    }
+
+    /// Grafo do vault: notas como nós, links resolvidos como arestas.
+    pub async fn knowledge_graph(&self) -> Result<GraphDto, AppError> {
+        let Some(vault) = self.inner.vault.clone() else {
+            return Ok(GraphDto {
+                available: false,
+                nodes: Vec::new(),
+                edges: Vec::new(),
+            });
+        };
+        tokio::task::spawn_blocking(move || {
+            let index = vault.lock().unwrap_or_else(|e| e.into_inner());
+            let notes = index
+                .vault_list(None)
+                .map_err(|e| AppError::Unavailable(e.to_string()))?;
+            let notes: Vec<_> = notes.into_iter().take(400).collect();
+            let mut nodes = Vec::with_capacity(notes.len());
+            let mut edges = Vec::new();
+            for note in &notes {
+                let group = note
+                    .path
+                    .split_once('/')
+                    .map(|(top, _)| top.to_owned())
+                    .unwrap_or_else(|| String::from("raiz"));
+                nodes.push(GraphNodeDto {
+                    id: note.path.clone(),
+                    label: note.title.clone(),
+                    group,
+                    summary: note.note_type.clone().unwrap_or_default(),
+                });
+                if let Ok(links) = index.vault_links(&note.path) {
+                    for target in links.outgoing {
+                        edges.push(GraphEdgeDto {
+                            from: note.path.clone(),
+                            to: target,
+                            relation: String::from("link"),
+                        });
+                    }
+                }
+            }
+            let ids: std::collections::HashSet<&str> =
+                nodes.iter().map(|n| n.id.as_str()).collect();
+            edges.retain(|e| ids.contains(e.to.as_str()));
+            Ok(GraphDto {
+                available: true,
+                nodes,
+                edges,
+            })
+        })
+        .await
+        .map_err(|e| AppError::Unavailable(e.to_string()))?
+    }
+
+    /// Transcreve um WAV gravado pelo Push-to-Talk.
+    pub async fn transcribe(&self, wav: Vec<u8>) -> Result<String, AppError> {
+        let stt = self.inner.stt.clone().ok_or_else(|| {
+            AppError::Unavailable(String::from(
+                "transcrição desligada: instale whisper.cpp e defina ULTRON_WHISPER_MODEL",
+            ))
+        })?;
+        if let Some(tts) = &self.inner.tts {
+            tts.interrupt(); // barge-in: o usuário falou
+        }
+        tokio::task::spawn_blocking(move || {
+            use ultron_voice::SttEngine;
+            let clip = decode_wav(&wav)?;
+            stt.transcribe(&clip)
+        })
+        .await
+        .map_err(|e| AppError::Unavailable(e.to_string()))?
+        .map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
+    /// Fala o texto pela voz do sistema (bloqueia até terminar ou ser
+    /// interrompido por `stop_speaking`).
+    pub async fn speak(&self, text: &str) -> Result<SpeechDto, AppError> {
+        let tts = self.inner.tts.clone().ok_or_else(|| {
+            AppError::Unavailable(String::from("nenhuma voz de saída no sistema"))
+        })?;
+        let text = text.to_owned();
+        let (sentences, interrupted) =
+            tokio::task::spawn_blocking(move || speak_blocking(&tts, &text))
+                .await
+                .map_err(|e| AppError::Unavailable(e.to_string()))?
+                .map_err(|e| AppError::Unavailable(e.to_string()))?;
+        Ok(SpeechDto {
+            sentences,
+            interrupted,
+        })
+    }
+
+    pub fn stop_speaking(&self) {
+        if let Some(tts) = &self.inner.tts {
+            tts.interrupt();
+        }
+    }
+
+    pub async fn shutdown(self) -> Result<(), AppError> {
+        let core = self.inner.core.clone();
+        drop(self);
+        Ok(core.shutdown().await?)
+    }
+}
+
+fn sibling_hook() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    ["ultron-hook", "ultron-hook.exe"]
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
+}
+
+fn write_claude_policy(path: &Path, profile: AutonomyProfile) -> Result<(), AppError> {
+    let config = PolicyConfig {
+        profile,
+        rules: claude_tool_rules(),
+    };
+    let bytes = serde_json::to_vec_pretty(&config).map_err(|e| AppError::Invalid(e.to_string()))?;
+    write_private(path, &bytes)?;
+    Ok(())
+}

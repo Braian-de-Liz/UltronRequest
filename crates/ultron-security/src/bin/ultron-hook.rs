@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 const MAX_PAYLOAD_BYTES: u64 = 1 << 20;
 const DEFAULT_TIMEOUT_MS: u64 = 500;
+/// Variável com a sessão do Ultron, definida pelo provedor a cada turno.
+const SESSION_ENV: &str = "ULTRON_SESSION_ID";
 
 #[derive(Debug, Deserialize)]
 struct HookPayload {
@@ -108,7 +110,18 @@ impl Args {
         Ok(Self {
             policy: policy.ok_or_else(|| format!("--policy é obrigatório\n{}", usage()))?,
             audit: audit.ok_or_else(|| format!("--audit é obrigatório\n{}", usage()))?,
-            session: session.ok_or_else(|| format!("--session é obrigatório\n{}", usage()))?,
+            // Sem --session, vale a sessão do Ultron que o provedor exporta
+            // para o processo do agente (um mesmo arquivo de settings serve
+            // para todas as sessões).
+            session: match session {
+                Some(session) => session,
+                None => std::env::var(SESSION_ENV)
+                    .ok()
+                    .and_then(|v| Uuid::parse_str(v.trim()).ok())
+                    .ok_or_else(|| {
+                        format!("--session ou {SESSION_ENV} é obrigatório\n{}", usage())
+                    })?,
+            },
             provider,
             project,
             root: root.ok_or_else(|| format!("--root é obrigatório\n{}", usage()))?,
@@ -124,7 +137,7 @@ fn take(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, S
 fn usage() -> String {
     String::from(
         "uso: ultron-hook pretooluse --policy <policy.json> --audit <audit.jsonl> \
-         --session <uuid> --root <diretório> [--provider <id>] [--project <nome>] [--timeout-ms N]",
+         [--session <uuid> | env ULTRON_SESSION_ID] --root <diretório> [--provider <id>] [--project <nome>] [--timeout-ms N]",
     )
 }
 

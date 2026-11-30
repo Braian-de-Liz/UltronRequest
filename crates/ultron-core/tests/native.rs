@@ -841,3 +841,36 @@ proptest! {
         });
     }
 }
+
+#[derive(Debug)]
+struct FixedContext(&'static str);
+
+#[async_trait::async_trait]
+impl ultron_core::ContextProvider for FixedContext {
+    async fn context_for(&self, _session_id: uuid::Uuid, query: &str) -> Option<String> {
+        Some(format!("{} (consulta: {query})", self.0))
+    }
+}
+
+#[tokio::test]
+async fn memory_context_goes_into_the_system_prompt_but_not_into_history() {
+    let h = NativeHarness::new().await;
+    let llm = Arc::new(ScriptedLlm::new("anthropic"));
+    llm.push_turn(final_turn("ok"));
+    let mut config = NativeConfig::new("m", h.dir.path());
+    config.system_prompt = Some("Persona.".to_owned());
+    let engine = h
+        .engine(llm.clone(), h.policy_config(), config)
+        .with_context_provider(Arc::new(FixedContext("Nota: o deploy é às sextas")));
+    let session = h.core.sessions().create("ctx").await.unwrap();
+
+    engine.send(session.id, "quando é o deploy?").await.unwrap();
+    let sent = &llm.requests()[0].messages;
+    assert_eq!(sent[0].role, LlmRole::System);
+    assert!(sent[0].content.starts_with("Persona."));
+    assert!(sent[0].content.contains("o deploy é às sextas"));
+    assert!(sent[0].content.contains("quando é o deploy?"));
+
+    let stored = h.core.store().list_messages(session.id).await.unwrap();
+    assert!(stored.iter().all(|m| !m.content.contains("sextas")));
+}

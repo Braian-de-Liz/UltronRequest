@@ -40,6 +40,8 @@ pub struct ClaudeCodeConfig {
     pub settings_files: Vec<PathBuf>,
     /// Variáveis de ambiente adicionais do processo.
     pub env: Vec<(String, String)>,
+    /// Pasta em que o CLI roda (a raiz do projeto). Sem ela, herda a do app.
+    pub working_dir: Option<PathBuf>,
     /// Tempo máximo de um turno (silêncio prolongado vira falha controlada).
     pub turn_timeout: Duration,
     /// Tempo de espera pelo encerramento do processo depois do `result`.
@@ -57,6 +59,7 @@ impl Default for ClaudeCodeConfig {
             extra_args: Vec::new(),
             settings_files: Vec::new(),
             env: Vec::new(),
+            working_dir: None,
             turn_timeout: Duration::from_secs(600),
             exit_timeout: Duration::from_secs(5),
             max_line_bytes: 8 * 1024 * 1024,
@@ -68,6 +71,7 @@ impl Default for ClaudeCodeConfig {
 #[derive(Debug)]
 struct SessionState {
     sender: AgentEventSender,
+    ultron_session_id: Option<Uuid>,
     cancel: Arc<Notify>,
     busy: bool,
     started: bool,
@@ -118,6 +122,7 @@ impl ClaudeCodeProvider {
             session_id.clone(),
             SessionState {
                 sender,
+                ultron_session_id: None,
                 cancel: Arc::new(Notify::new()),
                 busy: false,
                 started,
@@ -163,6 +168,9 @@ impl ClaudeCodeProvider {
         for (key, value) in &self.config.env {
             command.env(key, value);
         }
+        if let Some(dir) = &self.config.working_dir {
+            command.current_dir(dir);
+        }
         command
     }
 }
@@ -204,11 +212,19 @@ impl AgentProvider for ClaudeCodeProvider {
             ultron_session_id = %config.ultron_session_id,
             "sessão do Claude Code criada"
         );
-        Ok(self.open(session_id, false))
+        let session = self.open(session_id, false);
+        self.bind_ultron_session(&session.session_id, config.ultron_session_id);
+        Ok(session)
+    }
+
+    fn bind_ultron_session(&self, provider_session_id: &str, ultron_session_id: Uuid) {
+        if let Some(state) = self.lock().get_mut(provider_session_id) {
+            state.ultron_session_id = Some(ultron_session_id);
+        }
     }
 
     async fn send_message(&self, session_id: &str, message: AgentMessage) -> ProviderResult<()> {
-        let (sender, cancel, generation, started) = {
+        let (sender, cancel, generation, started, ultron_session_id) = {
             let mut sessions = self.lock();
             let state = sessions
                 .get_mut(session_id)
@@ -225,10 +241,15 @@ impl AgentProvider for ClaudeCodeProvider {
                 state.cancel.clone(),
                 state.generation,
                 state.started,
+                state.ultron_session_id,
             )
         };
 
         let mut command = self.command(session_id, started, &message.text);
+        if let Some(id) = ultron_session_id {
+            // Lido pelo `ultron-hook` para auditar na sessão certa.
+            command.env("ULTRON_SESSION_ID", id.to_string());
+        }
         let child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {

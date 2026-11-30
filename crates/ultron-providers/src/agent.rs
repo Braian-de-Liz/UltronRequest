@@ -122,4 +122,8 @@ pub trait AgentProvider: Send + Sync + std::fmt::Debug {
     async fn resume(&self, session_id: &str) -> ProviderResult<AgentSession>;
 
     async fn shutdown(&self) -> ProviderResult<()>;
+
+    /// Informa a qual sessão do Ultron a sessão do provedor pertence (inclusive
+    /// depois de retomar). Provedores que repassam a sessão a hooks usam isso.
+    fn bind_ultron_session(&self, _provider_session_id: &str, _ultron_session_id: Uuid) {}
 }

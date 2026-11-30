@@ -1,0 +1,480 @@
+//! Ferramentas reais do motor Nativo.
+//!
+//! Toda chamada chega aqui só depois de `Allow` auditado pelo `PolicyEngine`.
+//! Mesmo assim, cada caminho é normalizado de novo sob a raiz do projeto
+//! (defesa em profundidade): nada fora da raiz é lido ou escrito.
+//!
+//! Os nomes seguem o formato aceito pelas APIs de modelo (`[a-z_]`), sem ponto.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use ultron_core::{ToolExecution, ToolOutput, ToolRuntime};
+use ultron_desktop::OsOperator;
+use ultron_memory::VaultIndex;
+use ultron_providers::ToolDefinition;
+use ultron_security::{RiskLevel, ToolRule, normalize_under};
+
+pub const READ_FILE: &str = "read_file";
+pub const LIST_DIR: &str = "list_dir";
+pub const SEARCH_FILES: &str = "search_files";
+pub const WRITE_FILE: &str = "write_file";
+pub const VAULT_SEARCH: &str = "vault_search";
+pub const VAULT_READ: &str = "vault_read";
+pub const LIST_PROCESSES: &str = "list_processes";
+pub const LIST_WINDOWS: &str = "list_windows";
+pub const FOCUS_WINDOW: &str = "focus_window";
+pub const LAUNCH_APP: &str = "launch_app";
+
+const MAX_READ_BYTES: usize = 64 * 1024;
+const MAX_FILE_FOR_SEARCH: u64 = 1024 * 1024;
+const MAX_SEARCH_HITS: usize = 50;
+const MAX_LIST_ENTRIES: usize = 500;
+const SKIP_DIRS: [&str; 6] = [
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    ".venv",
+    "__pycache__",
+];
+
+/// Regras padrão da política para estas ferramentas. Ler é L0; escrever
+/// arquivo e abrir programa pedem aprovação no perfil Assisted.
+pub fn default_tool_rules() -> Vec<ToolRule> {
+    let rule = |tool: &str, risk: RiskLevel, external_effect: bool| ToolRule {
+        tool: tool.to_owned(),
+        risk,
+        external_effect,
+    };
+    vec![
+        rule(READ_FILE, RiskLevel::L0, false),
+        rule(LIST_DIR, RiskLevel::L0, false),
+        rule(SEARCH_FILES, RiskLevel::L0, false),
+        rule(WRITE_FILE, RiskLevel::L2, false),
+        rule(VAULT_SEARCH, RiskLevel::L0, false),
+        rule(VAULT_READ, RiskLevel::L0, false),
+        rule(LIST_PROCESSES, RiskLevel::L0, false),
+        rule(LIST_WINDOWS, RiskLevel::L0, false),
+        rule(FOCUS_WINDOW, RiskLevel::L1, false),
+        rule(LAUNCH_APP, RiskLevel::L2, false),
+    ]
+}
+
+/// Runtime das ferramentas do app.
+#[derive(Clone)]
+pub struct AppTools {
+    root: PathBuf,
+    vault: Option<Arc<Mutex<VaultIndex>>>,
+    os: Option<Arc<dyn OsOperator>>,
+    project: Option<String>,
+}
+
+impl std::fmt::Debug for AppTools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppTools")
+            .field("root", &self.root)
+            .field("vault", &self.vault.is_some())
+            .field("os", &self.os.is_some())
+            .finish()
+    }
+}
+
+impl AppTools {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            vault: None,
+            os: None,
+            project: None,
+        }
+    }
+
+    pub fn with_vault(mut self, vault: Arc<Mutex<VaultIndex>>, project: Option<String>) -> Self {
+        self.vault = Some(vault);
+        self.project = project;
+        self
+    }
+
+    pub fn with_os(mut self, os: Arc<dyn OsOperator>) -> Self {
+        self.os = Some(os);
+        self
+    }
+
+    fn resolve(&self, raw: &str) -> Result<PathBuf, String> {
+        let root = std::fs::canonicalize(&self.root).map_err(|e| format!("raiz inválida: {e}"))?;
+        normalize_under(&root, raw).map_err(|e| format!("caminho recusado: {e}"))
+    }
+
+    fn rel(&self, path: &Path) -> String {
+        let root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        path.strip_prefix(&root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    fn read_file(&self, input: &Value) -> Result<String, String> {
+        let path = self.resolve(str_field(input, "path")?)?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("não foi possível ler: {e}"))?;
+        if bytes.contains(&0) {
+            return Err(String::from("arquivo binário"));
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(if text.len() > MAX_READ_BYTES {
+            let mut end = MAX_READ_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!(
+                "{}\n… [truncado: {} de {} bytes]",
+                &text[..end],
+                end,
+                text.len()
+            )
+        } else {
+            text.into_owned()
+        })
+    }
+
+    fn list_dir(&self, input: &Value) -> Result<String, String> {
+        let raw = input.get("path").and_then(Value::as_str).unwrap_or(".");
+        let dir = self.resolve(raw)?;
+        let mut entries: Vec<String> = std::fs::read_dir(&dir)
+            .map_err(|e| format!("não foi possível listar: {e}"))?
+            .filter_map(Result::ok)
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    format!("{name}/")
+                } else {
+                    name
+                }
+            })
+            .collect();
+        entries.sort();
+        let total = entries.len();
+        entries.truncate(MAX_LIST_ENTRIES);
+        let mut out = entries.join("\n");
+        if total > MAX_LIST_ENTRIES {
+            out.push_str(&format!(
+                "\n… [{total} entradas, mostrando {MAX_LIST_ENTRIES}]"
+            ));
+        }
+        if out.is_empty() {
+            out = String::from("(pasta vazia)");
+        }
+        Ok(out)
+    }
+
+    fn search_files(&self, input: &Value) -> Result<String, String> {
+        let query = str_field(input, "query")?;
+        let needle = query.to_lowercase();
+        let raw = input.get("path").and_then(Value::as_str).unwrap_or(".");
+        let start = self.resolve(raw)?;
+        let mut hits = Vec::new();
+        let mut stack = vec![start];
+        while let Some(dir) = stack.pop() {
+            let Ok(read) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut children: Vec<_> = read.filter_map(Result::ok).collect();
+            children.sort_by_key(|e| e.file_name());
+            for entry in children {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_symlink() {
+                    continue;
+                }
+                if kind.is_dir() {
+                    let name = entry.file_name();
+                    if !SKIP_DIRS.iter().any(|s| name == *s) {
+                        stack.push(path);
+                    }
+                    continue;
+                }
+                if entry
+                    .metadata()
+                    .is_ok_and(|m| m.len() > MAX_FILE_FOR_SEARCH)
+                {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                if bytes.contains(&0) {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                for (n, line) in text.lines().enumerate() {
+                    if line.to_lowercase().contains(&needle) {
+                        let line = line.trim();
+                        let line: String = line.chars().take(200).collect();
+                        hits.push(format!("{}:{}: {line}", self.rel(&path), n + 1));
+                        if hits.len() >= MAX_SEARCH_HITS {
+                            hits.push(format!("… [parado em {MAX_SEARCH_HITS} resultados]"));
+                            return Ok(hits.join("\n"));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(if hits.is_empty() {
+            format!("nenhum resultado para \"{query}\"")
+        } else {
+            hits.join("\n")
+        })
+    }
+
+    fn write_file(&self, input: &Value) -> Result<String, String> {
+        let path = self.resolve(str_field(input, "path")?)?;
+        let content = input
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| String::from("campo obrigatório 'content' ausente"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("não foi possível criar a pasta: {e}"))?;
+        }
+        std::fs::write(&path, content).map_err(|e| format!("não foi possível gravar: {e}"))?;
+        Ok(format!(
+            "gravado: {} ({} bytes)",
+            self.rel(&path),
+            content.len()
+        ))
+    }
+
+    fn vault(&self) -> Result<std::sync::MutexGuard<'_, VaultIndex>, String> {
+        self.vault
+            .as_ref()
+            .ok_or_else(|| String::from("nenhum vault configurado"))
+            .map(|v| v.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn vault_search(&self, input: &Value) -> Result<String, String> {
+        let query = str_field(input, "query")?;
+        let limit = input
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(8)
+            .clamp(1, 25) as usize;
+        let hits = self
+            .vault()?
+            .vault_search(query, None, limit)
+            .map_err(|e| e.to_string())?;
+        if hits.is_empty() {
+            return Ok(format!("nenhuma nota para \"{query}\""));
+        }
+        Ok(hits
+            .into_iter()
+            .map(|h| {
+                let heading = h.heading.map(|x| format!(" › {x}")).unwrap_or_default();
+                format!("{}{heading} ({})\n{}", h.title, h.path, h.snippet)
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n"))
+    }
+
+    fn vault_read(&self, input: &Value) -> Result<String, String> {
+        let note = str_field(input, "note")?;
+        let heading = input.get("heading").and_then(Value::as_str);
+        let excerpt = self
+            .vault()?
+            .vault_read(note, heading, MAX_READ_BYTES)
+            .map_err(|e| e.to_string())?;
+        Ok(if excerpt.truncated {
+            format!("{}\n… [truncado]", excerpt.content)
+        } else {
+            excerpt.content
+        })
+    }
+
+    fn os(&self) -> Result<&Arc<dyn OsOperator>, String> {
+        self.os
+            .as_ref()
+            .ok_or_else(|| String::from("operador de sistema desligado"))
+    }
+
+    fn os_call(&self, tool: &str, input: &Value) -> Result<String, String> {
+        let os = self.os()?;
+        match tool {
+            LIST_PROCESSES => {
+                let mut procs = os.list_processes().map_err(|e| e.to_string())?;
+                procs.sort_by(|a, b| a.name.cmp(&b.name));
+                Ok(procs
+                    .into_iter()
+                    .take(300)
+                    .map(|p| format!("{} {}", p.pid, p.name))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+            LIST_WINDOWS => Ok(os
+                .list_windows()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|w| format!("{} {}", w.id, w.title))
+                .collect::<Vec<_>>()
+                .join("\n")),
+            FOCUS_WINDOW => {
+                let w = os
+                    .focus_window(str_field(input, "title")?)
+                    .map_err(|e| e.to_string())?;
+                Ok(format!("janela em foco: {}", w.title))
+            }
+            LAUNCH_APP => {
+                let app = str_field(input, "app")?;
+                let args: Vec<String> = input
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let pid = os.launch_app(app, &args).map_err(|e| e.to_string())?;
+                Ok(format!("{app} iniciado (pid {pid})"))
+            }
+            _ => Err(format!("ferramenta desconhecida: {tool}")),
+        }
+    }
+}
+
+fn str_field<'a>(input: &'a Value, field: &str) -> Result<&'a str, String> {
+    input
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| format!("campo obrigatório '{field}' ausente"))
+}
+
+fn def(name: &str, description: &str, schema: Value) -> ToolDefinition {
+    ToolDefinition {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        input_schema: schema,
+    }
+}
+
+#[async_trait]
+impl ToolRuntime for AppTools {
+    async fn run(&self, call: ToolExecution) -> ToolOutput {
+        let this = self.clone();
+        let tool = call.tool.clone();
+        let input = call.input.clone();
+        // Disco e processos são bloqueantes: fora do executor assíncrono.
+        let result = tokio::task::spawn_blocking(move || match tool.as_str() {
+            READ_FILE => this.read_file(&input),
+            LIST_DIR => this.list_dir(&input),
+            SEARCH_FILES => this.search_files(&input),
+            WRITE_FILE => this.write_file(&input),
+            VAULT_SEARCH => this.vault_search(&input),
+            VAULT_READ => this.vault_read(&input),
+            LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | LAUNCH_APP => {
+                this.os_call(&tool, &input)
+            }
+            other => Err(format!("ferramenta desconhecida: {other}")),
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("ferramenta falhou: {e}")));
+        match result {
+            Ok(text) => ToolOutput::ok(text),
+            Err(text) => ToolOutput::err(text),
+        }
+    }
+
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        let path = json!({ "type": "string", "description": "Caminho relativo à raiz do projeto" });
+        let mut defs = vec![
+            def(
+                READ_FILE,
+                "Lê um arquivo de texto do projeto.",
+                json!({ "type": "object", "properties": { "path": path }, "required": ["path"] }),
+            ),
+            def(
+                LIST_DIR,
+                "Lista uma pasta do projeto (padrão: a raiz).",
+                json!({ "type": "object", "properties": { "path": path } }),
+            ),
+            def(
+                SEARCH_FILES,
+                "Procura um texto nos arquivos do projeto e devolve arquivo:linha.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "path": path,
+                    },
+                    "required": ["query"],
+                }),
+            ),
+            def(
+                WRITE_FILE,
+                "Cria ou substitui um arquivo do projeto. Pede aprovação do usuário.",
+                json!({
+                    "type": "object",
+                    "properties": { "path": path, "content": { "type": "string" } },
+                    "required": ["path", "content"],
+                }),
+            ),
+        ];
+        if self.vault.is_some() {
+            defs.push(def(
+                VAULT_SEARCH,
+                "Busca nas notas do vault (memória de longo prazo do usuário).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 25 },
+                    },
+                    "required": ["query"],
+                }),
+            ));
+            defs.push(def(
+                VAULT_READ,
+                "Lê uma nota do vault (caminho relativo ao vault), opcionalmente só uma seção.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "note": { "type": "string" },
+                        "heading": { "type": "string" },
+                    },
+                    "required": ["note"],
+                }),
+            ));
+        }
+        if self.os.is_some() {
+            let empty = json!({ "type": "object", "properties": {} });
+            defs.push(def(
+                LIST_PROCESSES,
+                "Lista os processos em execução.",
+                empty.clone(),
+            ));
+            defs.push(def(LIST_WINDOWS, "Lista as janelas abertas.", empty));
+            defs.push(def(
+                FOCUS_WINDOW,
+                "Traz para a frente a janela cujo título contém o texto.",
+                json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }),
+            ));
+            defs.push(def(
+                LAUNCH_APP,
+                "Abre um programa (sem shell). Pede aprovação do usuário.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "app": { "type": "string" },
+                        "args": { "type": "array", "items": { "type": "string" } },
+                    },
+                    "required": ["app"],
+                }),
+            ));
+        }
+        defs
+    }
+}

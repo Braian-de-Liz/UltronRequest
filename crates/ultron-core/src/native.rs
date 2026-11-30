@@ -25,9 +25,9 @@ use ultron_storage::MessageRecord;
 use uuid::Uuid;
 
 use crate::{
-    ApprovalGate, ApprovalRequest, ApprovalResponse, CoreError, DenyAllGate, Role, SessionCommand,
-    SessionState, Sleeper, TokioSleeper, ToolExecution, ToolOutput, ToolRuntime, UltronCore,
-    interrupted_reply,
+    ApprovalGate, ApprovalRequest, ApprovalResponse, ContextProvider, CoreError, DenyAllGate, Role,
+    SessionCommand, SessionState, Sleeper, TokioSleeper, ToolExecution, ToolOutput, ToolRuntime,
+    UltronCore, interrupted_reply,
 };
 
 /// Tamanho máximo de cada texto de ferramenta guardado no histórico.
@@ -105,6 +105,7 @@ pub struct NativeEngine<A: AuditSink> {
     policy: Mutex<PolicyEngine<A>>,
     sleeper: Arc<dyn Sleeper>,
     approvals: Arc<dyn ApprovalGate>,
+    context: Option<Arc<dyn ContextProvider>>,
     config: NativeConfig,
 }
 
@@ -138,6 +139,7 @@ impl<A: AuditSink> NativeEngine<A> {
             policy: Mutex::new(policy),
             sleeper: Arc::new(TokioSleeper),
             approvals: Arc::new(DenyAllGate),
+            context: None,
             config,
         }
     }
@@ -151,6 +153,12 @@ impl<A: AuditSink> NativeEngine<A> {
     /// que exige aprovação é negada.
     pub fn with_approval_gate(mut self, gate: Arc<dyn ApprovalGate>) -> Self {
         self.approvals = gate;
+        self
+    }
+
+    /// Define de onde vem a memória relevante de cada turno.
+    pub fn with_context_provider(mut self, context: Arc<dyn ContextProvider>) -> Self {
+        self.context = Some(context);
         self
     }
 
@@ -188,7 +196,13 @@ impl<A: AuditSink> NativeEngine<A> {
         let mut streamed = String::new();
         let result = tokio::time::timeout(
             self.config.turn_timeout,
-            self.run_turn(session_id, user_message_id, &mut cancel, &mut streamed),
+            self.run_turn(
+                session_id,
+                user_message_id,
+                user_text,
+                &mut cancel,
+                &mut streamed,
+            ),
         )
         .await;
 
@@ -237,10 +251,23 @@ impl<A: AuditSink> NativeEngine<A> {
         &self,
         session_id: Uuid,
         user_message_id: Uuid,
+        user_text: &str,
         cancel: &mut watch::Receiver<bool>,
         streamed: &mut String,
     ) -> Result<NativeOutcome, NativeError> {
         let mut messages = self.load_history(session_id).await?;
+        if let Some(context) = &self.context
+            && let Some(extra) = context.context_for(session_id, user_text).await
+            && !extra.trim().is_empty()
+        {
+            match messages.first_mut() {
+                Some(first) if first.role == ultron_providers::LlmRole::System => {
+                    first.content.push_str("\n\n");
+                    first.content.push_str(&extra);
+                }
+                _ => messages.insert(0, LlmMessage::system(extra)),
+            }
+        }
         let mut seen_calls: HashSet<(String, String)> = HashSet::new();
         let mut total_thinking = String::new();
         let tools = self.tools.definitions();

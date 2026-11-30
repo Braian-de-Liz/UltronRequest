@@ -1,0 +1,497 @@
+//! `UltronApp` de ponta a ponta, sem rede externa:
+//! - motor Nativo contra um servidor HTTP local compatível com OpenAI;
+//! - Claude Code pelo `fake-claude`, com o `ultron-hook` real e o MCP real.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use ultron_app::config::{NativeApi, NativeSettings};
+use ultron_app::{AppConfig, NATIVE_ID, PERSONA, UltronApp};
+use ultron_events::types;
+use ultron_security::AutonomyProfile;
+use ultron_testkit::{FakeClaudeScript, fake_claude_path, read_fake_claude_log, ultron_hook_path};
+
+/// Servidor OpenAI-compatible que devolve as respostas SSE na ordem e guarda
+/// o corpo de cada requisição.
+async fn llm_server(responses: Vec<String>) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let sink = bodies.clone();
+    let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 8192];
+            let header_end = loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break None;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(pos + 4);
+                }
+            };
+            let Some(header_end) = header_end else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).to_lowercase();
+            let len: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .map(|v| v.trim().parse().unwrap())
+                .unwrap_or(0);
+            while raw.len() < header_end + len {
+                let n = stream.read(&mut buf).await.unwrap();
+                raw.extend_from_slice(&buf[..n]);
+            }
+            sink.lock()
+                .unwrap()
+                .push(serde_json::from_slice(&raw[header_end..header_end + len]).unwrap());
+            let body = queue.lock().unwrap().pop_front().unwrap_or_default();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{body}"
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            let _ = stream.shutdown().await;
+        }
+    });
+    (format!("http://{addr}/v1"), bodies)
+}
+
+fn sse_text(text: &str) -> String {
+    format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({ "choices": [{ "delta": { "content": text } }] }),
+        json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] })
+    )
+}
+
+fn sse_tool(call_id: &str, name: &str, args: Value) -> String {
+    format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({ "choices": [{
+            "delta": { "tool_calls": [{
+                "index": 0,
+                "id": call_id,
+                "function": { "name": name, "arguments": args.to_string() },
+            }]},
+            "finish_reason": "tool_calls",
+        }]})
+    )
+}
+
+fn native_config(project: &Path, base_url: String) -> AppConfig {
+    AppConfig {
+        project_root: Some(project.to_path_buf()),
+        native: Some(NativeSettings {
+            api: NativeApi::OpenaiCompatible,
+            model: "modelo-local".into(),
+            base_url: Some(base_url),
+            api_key_env: None,
+            max_tokens: None,
+        }),
+        claude: ultron_app::config::ClaudeSettings {
+            enabled: false,
+            ..Default::default()
+        },
+        ..AppConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn native_turn_asks_the_ui_for_approval_then_writes_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let (base, bodies) = llm_server(vec![
+        sse_tool(
+            "c1",
+            "write_file",
+            json!({ "path": "notas/oi.txt", "content": "olá" }),
+        ),
+        sse_text("Arquivo criado."),
+    ])
+    .await;
+    let app = UltronApp::start(native_config(&project, base), dir.path().join("dados"))
+        .await
+        .unwrap();
+    let status = app.status();
+    assert!(
+        status
+            .providers
+            .iter()
+            .any(|p| p.id == NATIVE_ID && p.available)
+    );
+    let session = app.create_session("teste").await.unwrap();
+
+    // A interface escuta os eventos e aprova quando o pedido chega.
+    let mut events = app.subscribe();
+    let ui = app.clone();
+    let clicker = tokio::spawn(async move {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.event_type == types::APPROVAL_REQUESTED {
+                let pending = ui.pending_approvals();
+                assert_eq!(pending.len(), 1);
+                assert_eq!(pending[0].tool, "write_file");
+                assert!(ui.resolve_approval(pending[0].id, true));
+                return pending[0].clone();
+            }
+        }
+    });
+
+    let turn = app
+        .send(session.id, NATIVE_ID, "crie notas/oi.txt")
+        .await
+        .unwrap();
+    assert_eq!(turn.reply, "Arquivo criado.");
+    clicker.await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project.join("notas/oi.txt")).unwrap(),
+        "olá"
+    );
+
+    // Persona no prompt de sistema e ferramentas oferecidas ao modelo.
+    let first = bodies.lock().unwrap()[0].clone();
+    assert_eq!(first["messages"][0]["role"], "system");
+    assert_eq!(first["messages"][0]["content"], PERSONA);
+    let tools: Vec<String> = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(tools.contains(&"read_file".to_owned()));
+    assert!(tools.contains(&"write_file".to_owned()));
+
+    // Conversa e auditoria persistidas.
+    let messages = app.messages(session.id).await.unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].text, "Arquivo criado.");
+    let audit = app.audit(50).await.unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|a| a.decision.as_deref() == Some("require_approval"))
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|a| a.summary.starts_with("aprovação: approved"))
+    );
+}
+
+#[tokio::test]
+async fn native_denied_write_never_touches_the_disk_and_observer_blocks_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let (base, _bodies) = llm_server(vec![
+        sse_tool(
+            "c1",
+            "write_file",
+            json!({ "path": "x.txt", "content": "x" }),
+        ),
+        sse_text("Não gravei."),
+        sse_tool(
+            "c2",
+            "write_file",
+            json!({ "path": "y.txt", "content": "y" }),
+        ),
+        sse_text("Perfil não deixa."),
+    ])
+    .await;
+    let app = UltronApp::start(native_config(&project, base), dir.path().join("dados"))
+        .await
+        .unwrap();
+    let session = app.create_session("negar").await.unwrap();
+
+    let mut events = app.subscribe();
+    let ui = app.clone();
+    tokio::spawn(async move {
+        while let Ok(event) = events.recv().await {
+            if event.event_type == types::APPROVAL_REQUESTED {
+                for p in ui.pending_approvals() {
+                    ui.resolve_approval(p.id, false);
+                }
+            }
+        }
+    });
+    app.send(session.id, NATIVE_ID, "grave x").await.unwrap();
+    assert!(!project.join("x.txt").exists());
+
+    // Observer: nem chega a pedir aprovação.
+    app.set_profile(AutonomyProfile::Observer).unwrap();
+    assert_eq!(app.status().profile, "observer");
+    app.send(session.id, NATIVE_ID, "grave y").await.unwrap();
+    assert!(!project.join("y.txt").exists());
+    let audit = app.audit(50).await.unwrap();
+    assert!(audit.iter().any(|a| a.summary.contains("perfil Observer")));
+}
+
+#[tokio::test]
+async fn native_reads_project_files_and_gets_vault_memory_in_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(vault.join("Projetos")).unwrap();
+    std::fs::write(project.join("main.rs"), "fn main() { println!(\"oi\"); }").unwrap();
+    std::fs::write(
+        vault.join("Projetos/Deploy.md"),
+        "# Deploy\n\nO deploy do Ultron acontece toda sexta às 18h.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        vault.join("Projetos/Ultron.md"),
+        "# Ultron\n\nVeja [[Deploy]].\n",
+    )
+    .unwrap();
+    let (base, bodies) = llm_server(vec![
+        sse_tool("c1", "read_file", json!({ "path": "main.rs" })),
+        sse_text("O main imprime oi; o deploy é na sexta."),
+    ])
+    .await;
+    let mut config = native_config(&project, base);
+    config.vault_root = Some(vault);
+    let app = UltronApp::start(config, dir.path().join("dados"))
+        .await
+        .unwrap();
+    assert_eq!(app.status().vault.notes, 2);
+    let session = app.create_session("memória").await.unwrap();
+
+    app.send(session.id, NATIVE_ID, "quando é o deploy?")
+        .await
+        .unwrap();
+    let sent = bodies.lock().unwrap().clone();
+    let system = sent[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("sexta"), "{system}");
+    assert!(system.contains("Projetos/Deploy.md"));
+    let tool_names: Vec<&str> = sent[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert!(tool_names.contains(&"vault_search"));
+    // O resultado de read_file volta ao modelo.
+    let last = sent[1]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["role"], "tool");
+    assert!(last["content"].as_str().unwrap().contains("println"));
+
+    // O grafo vem do vault.
+    let graph = app.knowledge_graph().await.unwrap();
+    assert!(graph.available);
+    assert_eq!(graph.nodes.len(), 2);
+    assert_eq!(graph.edges.len(), 1);
+    assert_eq!(graph.edges[0].from, "Projetos/Ultron.md");
+    assert_eq!(graph.edges[0].to, "Projetos/Deploy.md");
+}
+
+#[tokio::test]
+async fn native_cannot_escape_the_project_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(dir.path().join("segredo.txt"), "não leia").unwrap();
+    let (base, bodies) = llm_server(vec![
+        sse_tool("c1", "read_file", json!({ "path": "../segredo.txt" })),
+        sse_text("Não consegui."),
+    ])
+    .await;
+    let app = UltronApp::start(native_config(&project, base), dir.path().join("dados"))
+        .await
+        .unwrap();
+    let session = app.create_session("fuga").await.unwrap();
+    app.send(session.id, NATIVE_ID, "leia ../segredo.txt")
+        .await
+        .unwrap();
+    let last = bodies.lock().unwrap()[1]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert!(!last["content"].as_str().unwrap().contains("não leia"));
+}
+
+#[tokio::test]
+async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let allowed = dir.path().join("read-ran");
+    let blocked = dir.path().join("bash-ran");
+    let script = FakeClaudeScript::new()
+        .init()
+        .pretooluse(
+            "t1",
+            "Read",
+            json!({ "file_path": "a.rs" }),
+            Some(&allowed),
+            None,
+        )
+        .pretooluse(
+            "t2",
+            "Bash",
+            json!({ "command": "rm -rf /" }),
+            Some(&blocked),
+            None,
+        )
+        .text_delta("Li o arquivo; ")
+        .text_delta("o Bash foi barrado.")
+        .result("Li o arquivo; o Bash foi barrado.")
+        .write(dir.path())
+        .unwrap();
+    let log = dir.path().join("claude.log");
+    let mut config = AppConfig {
+        project_root: Some(project.clone()),
+        ..AppConfig::default()
+    };
+    config.claude.executable = Some(fake_claude_path());
+    config.claude.hook_executable = Some(ultron_hook_path());
+    config.claude.env.insert(
+        "ULTRON_FAKE_CLAUDE_SCRIPT".into(),
+        script.to_string_lossy().into_owned(),
+    );
+    config.claude.env.insert(
+        "ULTRON_FAKE_CLAUDE_LOG".into(),
+        log.to_string_lossy().into_owned(),
+    );
+    let data = dir.path().join("dados");
+    let app = UltronApp::start(config, &data).await.unwrap();
+    let status = app.status();
+    let claude = status
+        .providers
+        .iter()
+        .find(|p| p.id == "claude-code")
+        .unwrap();
+    assert!(claude.available, "{}", claude.detail);
+    assert!(claude.detail.contains("hook"));
+    let mcp_url = status.mcp.clone().unwrap();
+
+    let session = app.create_session("claude").await.unwrap();
+    let turn = app
+        .send(session.id, "claude-code", "leia a.rs")
+        .await
+        .unwrap();
+    assert_eq!(turn.reply, "Li o arquivo; o Bash foi barrado.");
+
+    // Hook real: Read (L0) passou, Bash (L2 no Assisted) não executou.
+    assert!(allowed.exists(), "Read deveria ter passado pelo hook");
+    assert!(!blocked.exists(), "Bash nunca pode executar sem aprovação");
+
+    // A auditoria do hook caiu na sessão certa do Ultron (via env).
+    let audit_text = std::fs::read_to_string(data.join("policy-audit.jsonl")).unwrap();
+    let entries: Vec<Value> = audit_text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e["session_id"] == json!(session.id.to_string()))
+    );
+
+    // O CLI recebeu settings e mcp-config.
+    let invocations = read_fake_claude_log(&log);
+    let argv: Vec<String> = serde_json::from_value(invocations[0]["argv"].clone()).unwrap();
+    assert!(argv.contains(&"--settings".to_owned()));
+    assert!(argv.contains(&"--mcp-config".to_owned()));
+
+    // O MCP do Ultron responde com o token do arquivo e recusa sem ele.
+    let mcp_config: Value =
+        serde_json::from_slice(&std::fs::read(data.join("claude-mcp.json")).unwrap()).unwrap();
+    let auth = mcp_config["mcpServers"]["ultron"]["headers"]["Authorization"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tools = mcp_post(&mcp_url, Some(&auth)).await;
+    assert!(tools.contains("project_context"), "{tools}");
+    let denied = mcp_post(&mcp_url, None).await;
+    assert!(denied.contains("401"), "{denied}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(data.join("claude-mcp.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "o token do MCP não pode ser legível por outros"
+        );
+    }
+}
+
+async fn mcp_post(url: &str, auth: Option<&str>) -> String {
+    let addr = url
+        .trim_start_matches("http://")
+        .trim_end_matches("/mcp")
+        .to_owned();
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+    let auth = auth
+        .map(|a| format!("Authorization: {a}\r\n"))
+        .unwrap_or_default();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: x\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut out = String::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut out))
+        .await
+        .unwrap()
+        .unwrap();
+    out
+}
+
+#[tokio::test]
+async fn missing_pieces_show_up_in_status_instead_of_crashing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = AppConfig {
+        project_root: Some(dir.path().to_path_buf()),
+        vault_root: Some(dir.path().join("nao-existe")),
+        ..AppConfig::default()
+    };
+    config.claude.executable = Some(dir.path().join("sem-claude"));
+    let app = UltronApp::start(config, dir.path().join("dados"))
+        .await
+        .unwrap();
+    let status = app.status();
+    let claude = status
+        .providers
+        .iter()
+        .find(|p| p.id == "claude-code")
+        .unwrap();
+    assert!(!claude.available);
+    let native = status.providers.iter().find(|p| p.id == NATIVE_ID).unwrap();
+    assert!(!native.available);
+    assert!(status.vault.configured && !status.vault.available);
+
+    let session = app.create_session("").await.unwrap();
+    assert_eq!(session.title, "Nova conversa");
+    let err = app.send(session.id, NATIVE_ID, "oi").await.unwrap_err();
+    assert!(err.to_string().contains("Nativo"));
+    let err = app.send(session.id, "claude-code", "oi").await.unwrap_err();
+    assert!(err.to_string().contains("não registrado"), "{err}");
+}

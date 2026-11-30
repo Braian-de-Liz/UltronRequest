@@ -6,6 +6,8 @@ pub enum DesktopError {
     TargetNotFound(String),
     #[error("parâmetros inválidos para '{tool}': {reason}")]
     InvalidParams { tool: String, reason: String },
+    #[error("não suportado neste sistema: {0}")]
+    Unsupported(String),
     #[error("ação bloqueada pela política: {0}")]
     PolicyBlocked(String),
     #[error(

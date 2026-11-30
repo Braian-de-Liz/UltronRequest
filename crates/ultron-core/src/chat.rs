@@ -252,7 +252,13 @@ impl ChatService {
 
         let open = match live.take() {
             Some(open) => open,
-            None => self.open_agent_session(&turn, &agent).await?,
+            None => {
+                let opened = self.open_agent_session(&turn, &agent).await?;
+                agent
+                    .provider
+                    .bind_ultron_session(&opened.provider_session_id, session_id);
+                opened
+            }
         };
         let open = live.insert(open);
         let _active = ActiveTurn::new(

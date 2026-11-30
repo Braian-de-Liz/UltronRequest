@@ -3,6 +3,7 @@
 
 mod approval;
 mod chat;
+mod context;
 mod core;
 mod ecosystem;
 mod error;
@@ -19,6 +20,7 @@ pub use crate::approval::{ApprovalGate, ApprovalRequest, ApprovalResponse, DenyA
 pub use crate::chat::{
     ChatMessage, ChatService, INTERRUPTED_MARKER, Role, TurnOutcome, interrupted_reply,
 };
+pub use crate::context::ContextProvider;
 pub use crate::core::{CoreConfig, UltronCore};
 pub use ecosystem::{HookEvent, HookIngestor, ProcessObserver};
 pub use error::CoreError;

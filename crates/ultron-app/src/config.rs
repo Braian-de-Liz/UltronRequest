@@ -1,0 +1,266 @@
+//! Configuração do app: `config.json` na pasta de dados, com variáveis de
+//! ambiente por cima. Nenhum segredo fica no arquivo: a chave de API é lida
+//! da variável indicada em `api_key_env`.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use ultron_security::AutonomyProfile;
+
+/// Modelo padrão do motor Nativo quando só a chave da Anthropic existe.
+pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppConfig {
+    /// Nome do projeto (aparece na auditoria e no MCP).
+    pub project_name: String,
+    /// Pasta em que o Ultron pode ler e escrever. Padrão: diretório atual.
+    pub project_root: Option<PathBuf>,
+    pub profile: AutonomyProfile,
+    /// Vault Markdown (Obsidian) indexado na memória.
+    pub vault_root: Option<PathBuf>,
+    pub claude: ClaudeSettings,
+    pub kiro: KiroSettings,
+    pub native: Option<NativeSettings>,
+    pub voice: VoiceSettings,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            project_name: String::from("default"),
+            project_root: None,
+            profile: AutonomyProfile::Assisted,
+            vault_root: None,
+            claude: ClaudeSettings::default(),
+            kiro: KiroSettings::default(),
+            native: None,
+            voice: VoiceSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClaudeSettings {
+    pub enabled: bool,
+    /// Binário do Claude Code. Padrão: `claude` no PATH.
+    pub executable: Option<PathBuf>,
+    /// Binário `ultron-hook`. Padrão: ao lado do executável do app.
+    pub hook_executable: Option<PathBuf>,
+    /// Expor a memória do Ultron ao Claude Code por MCP.
+    pub mcp: bool,
+    /// Tempo máximo de um turno, em segundos.
+    pub turn_timeout_secs: u64,
+    /// Variáveis extras do processo (não coloque segredos aqui).
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for ClaudeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            executable: None,
+            hook_executable: None,
+            mcp: true,
+            turn_timeout_secs: 600,
+            env: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KiroSettings {
+    pub enabled: bool,
+    pub binary: Option<PathBuf>,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeApi {
+    Anthropic,
+    OpenaiCompatible,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeSettings {
+    pub api: NativeApi,
+    pub model: String,
+    /// Raiz da API. Padrão: a oficial da Anthropic; para Ollama,
+    /// `http://localhost:11434/v1`.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Variável de ambiente com a chave (o valor nunca vai para o arquivo).
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceSettings {
+    /// Comando de transcrição; `{input}` vira o caminho do WAV 16 kHz.
+    /// Ex.: `["whisper-cli", "-m", "ggml-small.bin", "-l", "pt", "-nt", "-f", "{input}"]`.
+    pub stt_command: Option<Vec<String>>,
+    /// Comando que fala uma frase; `{text}` vira a frase.
+    /// Ex.: `["espeak-ng", "-v", "pt-br", "{text}"]`.
+    pub tts_command: Option<Vec<String>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("não foi possível ler {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("config.json inválido: {0}")]
+    Parse(#[from] serde_json::Error),
+}
+
+impl AppConfig {
+    pub const FILE_NAME: &'static str = "config.json";
+
+    /// Lê `config.json` (se existir) e aplica as variáveis de ambiente.
+    pub fn load(data_dir: &Path) -> Result<Self, ConfigError> {
+        let path = data_dir.join(Self::FILE_NAME);
+        let mut config = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(source) => return Err(ConfigError::Read { path, source }),
+        };
+        config.apply_env(|key| std::env::var(key).ok());
+        Ok(config)
+    }
+
+    /// Variáveis aceitas:
+    /// `ULTRON_PROJECT_ROOT`, `ULTRON_PROJECT_NAME`, `ULTRON_VAULT`,
+    /// `ULTRON_CLAUDE_BIN`, `ULTRON_HOOK_BIN`, `ULTRON_NATIVE_API`
+    /// (`anthropic`|`openai_compatible`), `ULTRON_NATIVE_MODEL`,
+    /// `ULTRON_NATIVE_BASE_URL`, `ULTRON_NATIVE_KEY_ENV`, `ULTRON_STT_CMD` e
+    /// `ULTRON_TTS_CMD` (JSON com a lista de argumentos). Sem configuração
+    /// do Nativo, `ANTHROPIC_API_KEY` presente liga o Nativo com a Anthropic.
+    pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>) {
+        let non_empty = |key: &str| get(key).filter(|v| !v.trim().is_empty());
+        if let Some(v) = non_empty("ULTRON_PROJECT_ROOT") {
+            self.project_root = Some(PathBuf::from(v));
+        }
+        if let Some(v) = non_empty("ULTRON_PROJECT_NAME") {
+            self.project_name = v;
+        }
+        if let Some(v) = non_empty("ULTRON_VAULT") {
+            self.vault_root = Some(PathBuf::from(v));
+        }
+        if let Some(v) = non_empty("ULTRON_CLAUDE_BIN") {
+            self.claude.executable = Some(PathBuf::from(v));
+        }
+        if let Some(v) = non_empty("ULTRON_HOOK_BIN") {
+            self.claude.hook_executable = Some(PathBuf::from(v));
+        }
+        if let Some(v) = non_empty("ULTRON_STT_CMD")
+            && let Ok(cmd) = serde_json::from_str(&v)
+        {
+            self.voice.stt_command = Some(cmd);
+        }
+        if let Some(v) = non_empty("ULTRON_TTS_CMD")
+            && let Ok(cmd) = serde_json::from_str(&v)
+        {
+            self.voice.tts_command = Some(cmd);
+        }
+
+        let api = non_empty("ULTRON_NATIVE_API").and_then(|v| match v.as_str() {
+            "anthropic" => Some(NativeApi::Anthropic),
+            "openai_compatible" | "openai" | "ollama" => Some(NativeApi::OpenaiCompatible),
+            _ => None,
+        });
+        if let Some(api) = api {
+            let native = self.native.get_or_insert_with(|| NativeSettings {
+                api,
+                model: String::new(),
+                base_url: None,
+                api_key_env: None,
+                max_tokens: None,
+            });
+            native.api = api;
+        } else if self.native.is_none() && non_empty("ANTHROPIC_API_KEY").is_some() {
+            self.native = Some(NativeSettings {
+                api: NativeApi::Anthropic,
+                model: String::from(DEFAULT_ANTHROPIC_MODEL),
+                base_url: None,
+                api_key_env: Some(String::from("ANTHROPIC_API_KEY")),
+                max_tokens: None,
+            });
+        }
+        if let Some(native) = self.native.as_mut() {
+            if let Some(v) = non_empty("ULTRON_NATIVE_MODEL") {
+                native.model = v;
+            }
+            if let Some(v) = non_empty("ULTRON_NATIVE_BASE_URL") {
+                native.base_url = Some(v);
+            }
+            if let Some(v) = non_empty("ULTRON_NATIVE_KEY_ENV") {
+                native.api_key_env = Some(v);
+            }
+            if native.model.is_empty() && native.api == NativeApi::Anthropic {
+                native.model = String::from(DEFAULT_ANTHROPIC_MODEL);
+            }
+            if native.api_key_env.is_none() && native.api == NativeApi::Anthropic {
+                native.api_key_env = Some(String::from("ANTHROPIC_API_KEY"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn anthropic_key_alone_enables_native_without_storing_the_key() {
+        let mut config = AppConfig::default();
+        config.apply_env(env(&[("ANTHROPIC_API_KEY", "sk-x")]));
+        let native = config.native.unwrap();
+        assert_eq!(native.api, NativeApi::Anthropic);
+        assert_eq!(native.model, DEFAULT_ANTHROPIC_MODEL);
+        assert_eq!(native.api_key_env.as_deref(), Some("ANTHROPIC_API_KEY"));
+    }
+
+    #[test]
+    fn ollama_via_env() {
+        let mut config = AppConfig::default();
+        config.apply_env(env(&[
+            ("ULTRON_NATIVE_API", "ollama"),
+            ("ULTRON_NATIVE_MODEL", "qwen3"),
+            ("ULTRON_NATIVE_BASE_URL", "http://localhost:11434/v1"),
+        ]));
+        let native = config.native.unwrap();
+        assert_eq!(native.api, NativeApi::OpenaiCompatible);
+        assert_eq!(native.model, "qwen3");
+        assert_eq!(native.api_key_env, None);
+    }
+
+    #[test]
+    fn file_rejects_unknown_fields_and_parses_commands() {
+        let ok: AppConfig = serde_json::from_str(
+            r#"{"profile":"observer","voice":{"tts_command":["espeak-ng","{text}"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(ok.profile, AutonomyProfile::Observer);
+        assert_eq!(ok.voice.tts_command.unwrap()[1], "{text}");
+        assert!(serde_json::from_str::<AppConfig>(r#"{"api_key":"x"}"#).is_err());
+    }
+}

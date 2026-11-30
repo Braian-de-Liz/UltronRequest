@@ -24,6 +24,8 @@ pub enum VoiceError {
         "nenhuma aprovação pendente para esta chamada: a voz só confirma ações que aguardam aprovação"
     )]
     NoPendingApproval,
+    #[error("fala interrompida")]
+    Interrupted,
     #[error("perfil de voz não encontrado: {0}")]
     ProfileNotFound(String),
     #[error("erro de I/O: {0}")]

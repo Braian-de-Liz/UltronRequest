@@ -1,0 +1,18 @@
+//! Camada de aplicação do Ultron.
+//!
+//! Liga o `UltronCore` ao mundo real: dados persistentes, Claude Code com a
+//! política do Ultron (hook) e a memória por MCP, Kiro, motor Nativo com
+//! provedor HTTP e ferramentas reais, aprovação pela interface, memória do
+//! vault no contexto, operador de sistema e voz. Não depende de Tauri.
+
+mod app;
+mod approvals;
+pub mod config;
+pub mod dto;
+pub mod memory;
+pub mod tools;
+pub mod voice;
+
+pub use app::{AppError, NATIVE_ID, PERSONA, UltronApp, claude_tool_rules, parse_profile, which};
+pub use approvals::UiApprovalGate;
+pub use config::AppConfig;
