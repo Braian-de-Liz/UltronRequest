@@ -5,7 +5,9 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  PanelLeft,
   Plus,
+  Settings2,
   Trash2,
 } from 'lucide-react';
 
@@ -35,29 +37,27 @@ const PROFILE_LABELS: Record<AutonomyProfile, string> = {
   autonomous_sandbox: 'Autonomous Sandbox',
 };
 
-function formatUptime(seconds: number): string {
-  const h = String(Math.floor(seconds / 3600)).padStart(2, '0');
-  const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
-  const s = String(seconds % 60).padStart(2, '0');
-  return `${h}:${m}:${s}`;
-}
+type Menu = 'sessions' | 'settings' | null;
 
 export function App() {
   const store = useUltronStore();
   const [draft, setDraft] = useState('');
-  const [uptimeSec, setUptimeSec] = useState(0);
-  const composerRef = useRef<HTMLInputElement | null>(null);
+  const [menu, setMenu] = useState<Menu>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setUptimeSec((s) => s + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     const el = messagesRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [store.activeMessages.length]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(null);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menu]);
+
+  const toggleMenu = (m: Exclude<Menu, null>) => setMenu((cur) => (cur === m ? null : m));
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -76,6 +76,7 @@ export function App() {
           : undefined;
 
   const isRecording = store.voiceState === 'recording';
+  const hasUserMessages = store.activeMessages.some((m) => m.role === 'user');
 
   return (
     <div
@@ -83,9 +84,21 @@ export function App() {
       data-testid="ultron-app"
     >
       <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <h1 className="brand-name">Ultron</h1>
+        <div className="topbar-left">
+          <button
+            type="button"
+            className={`icon-btn ${menu === 'sessions' ? 'icon-btn--active' : ''}`}
+            aria-label="Sessões"
+            aria-expanded={menu === 'sessions'}
+            title="Sessões"
+            onClick={() => toggleMenu('sessions')}
+          >
+            <PanelLeft size={16} />
+          </button>
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true" />
+            <h1 className="brand-name">Ultron</h1>
+          </div>
         </div>
 
         <nav className="tabs" aria-label="Navegação principal">
@@ -103,32 +116,16 @@ export function App() {
         </nav>
 
         <div className="topbar-right">
-          <select
-            className="select"
-            aria-label="Provedor ativo"
-            value={store.activeProvider}
-            onChange={(e) => store.setActiveProvider(e.target.value as ProviderId)}
+          <button
+            type="button"
+            className={`icon-btn ${menu === 'settings' ? 'icon-btn--active' : ''}`}
+            aria-label="Configurações"
+            aria-expanded={menu === 'settings'}
+            title="Configurações"
+            onClick={() => toggleMenu('settings')}
           >
-            {store.providers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            className="select"
-            aria-label="Perfil de autonomia"
-            value={store.profile}
-            onChange={(e) => store.setProfile(e.target.value as AutonomyProfile)}
-          >
-            {(Object.keys(PROFILE_LABELS) as AutonomyProfile[]).map((p) => (
-              <option key={p} value={p}>
-                {PROFILE_LABELS[p]}
-              </option>
-            ))}
-          </select>
-
+            <Settings2 size={16} />
+          </button>
           <button
             type="button"
             className="icon-btn"
@@ -136,72 +133,95 @@ export function App() {
             aria-label="Alternar Floating Companion"
             onClick={() => store.setCompanionMode(!store.companionMode)}
           >
-            {store.companionMode ? <Maximize2 size={15} /> : <Minimize2 size={15} />}
+            {store.companionMode ? <Maximize2 size={16} /> : <Minimize2 size={16} />}
           </button>
         </div>
       </header>
 
+      {menu && <div className="scrim" onClick={() => setMenu(null)} aria-hidden="true" />}
+
+      {menu === 'sessions' && (
+        <div className="popover popover--left" data-testid="sessions-panel">
+          <div className="popover-head">
+            <span className="eyebrow">Sessões</span>
+            <button
+              type="button"
+              className="ghost-btn"
+              aria-label="Nova Sessão"
+              title="Nova sessão"
+              onClick={() => store.createSession()}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+          <ul className="session-list">
+            {store.sessions.map((sess) => {
+              const active = sess.id === store.activeSessionId;
+              return (
+                <li key={sess.id}>
+                  <button
+                    type="button"
+                    className={`session ${active ? 'session--active' : ''}`}
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => {
+                      store.setActiveSessionId(sess.id);
+                      setMenu(null);
+                    }}
+                  >
+                    <span className="session-title">{sess.title}</span>
+                    <span className="session-meta">
+                      <span className={`dot dot--${sess.state}`} />
+                      {sess.providerId} · {sess.createdAt}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {menu === 'settings' && (
+        <div className="popover popover--right">
+          <label className="field">
+            <span className="eyebrow">Provedor</span>
+            <select
+              className="select"
+              aria-label="Provedor ativo"
+              value={store.activeProvider}
+              onChange={(e) => store.setActiveProvider(e.target.value as ProviderId)}
+            >
+              {store.providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span className="eyebrow">Autonomia</span>
+            <select
+              className="select"
+              aria-label="Perfil de autonomia"
+              value={store.profile}
+              onChange={(e) => store.setProfile(e.target.value as AutonomyProfile)}
+            >
+              {(Object.keys(PROFILE_LABELS) as AutonomyProfile[]).map((p) => (
+                <option key={p} value={p}>
+                  {PROFILE_LABELS[p]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="popover-note">Policy fail-closed · SQLite WAL local</p>
+        </div>
+      )}
+
       <main className="layout">
-        {!store.companionMode && (
-          <aside className="sidebar" data-testid="sessions-panel">
-            <div className="section-head">
-              <span className="eyebrow">Sessões</span>
-              <button
-                type="button"
-                className="ghost-btn"
-                aria-label="Nova Sessão"
-                title="Nova sessão"
-                onClick={() => store.createSession()}
-              >
-                <Plus size={14} />
-              </button>
-            </div>
-
-            <ul className="session-list">
-              {store.sessions.map((sess) => {
-                const active = sess.id === store.activeSessionId;
-                return (
-                  <li key={sess.id}>
-                    <button
-                      type="button"
-                      className={`session ${active ? 'session--active' : ''}`}
-                      aria-current={active ? 'true' : undefined}
-                      onClick={() => store.setActiveSessionId(sess.id)}
-                    >
-                      <span className="session-title">{sess.title}</span>
-                      <span className="session-meta">
-                        <span className={`dot dot--${sess.state}`} />
-                        {sess.providerId} · {sess.createdAt}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-
-            <dl className="sidebar-foot">
-              <div>
-                <dt>Policy</dt>
-                <dd>Fail-closed</dd>
-              </div>
-              <div>
-                <dt>Storage</dt>
-                <dd>SQLite WAL</dd>
-              </div>
-              <div>
-                <dt>Uptime</dt>
-                <dd className="mono">{formatUptime(uptimeSec)}</dd>
-              </div>
-            </dl>
-          </aside>
-        )}
-
         <section className="stage">
           {store.activeView === 'graph' && <KnowledgeGraph3D />}
 
-          {store.activeView === 'monitor' && (
-            <AgentMonitorPanel events={store.auditEvents} />
-          )}
+          {store.activeView === 'monitor' && <AgentMonitorPanel events={store.auditEvents} />}
 
           {store.activeView === 'hud' && (
             <div className="core-view">
@@ -212,11 +232,6 @@ export function App() {
               />
 
               <div className="core-footer">
-                <p className="core-caption">
-                  {isRecording
-                    ? 'Modo voz · PT-BR'
-                    : `${store.activeProvider} · ${PROFILE_LABELS[store.profile]}`}
-                </p>
                 <button
                   type="button"
                   className={`mic-btn ${isRecording ? 'mic-btn--on' : ''}`}
@@ -233,8 +248,7 @@ export function App() {
         </section>
 
         <aside className="chat">
-          <div className="section-head">
-            <span className="eyebrow">Conversa</span>
+          <div className="chat-head">
             <button
               type="button"
               className="ghost-btn"
@@ -249,18 +263,13 @@ export function App() {
           <div className="messages" data-testid="chat-messages" ref={messagesRef}>
             {store.activeMessages.map((msg) => (
               <article key={msg.id} className={`msg msg--${msg.role}`}>
-                {msg.role !== 'user' && (
-                  <div className="msg-meta">
-                    <span>{msg.role === 'system' ? 'PolicyEngine' : 'Ultron'}</span>
-                    <span>{msg.timestamp}</span>
-                  </div>
-                )}
+                {msg.role === 'system' && <span className="msg-label">PolicyEngine</span>}
                 <p>{msg.text}</p>
                 {msg.sources && msg.sources.length > 0 && (
                   <div className="msg-sources">
                     {msg.sources.map((src) => (
                       <span key={src.label} className="source">
-                        {src.kind} · {src.label}
+                        {src.label}
                       </span>
                     ))}
                   </div>
@@ -269,22 +278,23 @@ export function App() {
             ))}
           </div>
 
-          <div className="suggestions">
-            {QUICK_PROMPTS.map((qp) => (
-              <button
-                key={qp}
-                type="button"
-                className="chip"
-                onClick={() => store.sendMessage(qp)}
-              >
-                {qp}
-              </button>
-            ))}
-          </div>
+          {!hasUserMessages && (
+            <div className="suggestions">
+              {QUICK_PROMPTS.map((qp) => (
+                <button
+                  key={qp}
+                  type="button"
+                  className="chip"
+                  onClick={() => store.sendMessage(qp)}
+                >
+                  {qp}
+                </button>
+              ))}
+            </div>
+          )}
 
           <form className="composer" onSubmit={handleSubmit}>
             <input
-              ref={composerRef}
               type="text"
               className="composer-input"
               placeholder="Envie um comando..."

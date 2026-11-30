@@ -21,44 +21,44 @@ const STATE_PALETTE: Record<
   }
 > = {
   idle: {
-    primary: 0xdc2626,
-    secondary: 0x7f1d1d,
-    accent: 0xf87171,
-    speed: 0.55,
-    turbulence: 0.18,
+    primary: 0xff3b3b,
+    secondary: 0xb4161b,
+    accent: 0xff8a8a,
+    speed: 0.6,
+    turbulence: 0.2,
     heading: 'Online',
   },
   thinking: {
-    primary: 0xef4444,
-    secondary: 0x991b1b,
-    accent: 0xfca5a5,
-    speed: 1.4,
-    turbulence: 0.34,
+    primary: 0xff5252,
+    secondary: 0xd11a2a,
+    accent: 0xffb3b3,
+    speed: 1.5,
+    turbulence: 0.36,
     heading: 'Pensando',
   },
   recording: {
-    primary: 0xf87171,
-    secondary: 0xb91c1c,
-    accent: 0xfecaca,
-    speed: 1.8,
-    turbulence: 0.44,
+    primary: 0xff6b6b,
+    secondary: 0xe11d48,
+    accent: 0xffd1d1,
+    speed: 1.9,
+    turbulence: 0.46,
     heading: 'Ouvindo',
   },
   tool_executing: {
-    primary: 0xfb923c,
-    secondary: 0x9a3412,
-    accent: 0xfdba74,
-    speed: 1.3,
-    turbulence: 0.3,
+    primary: 0xff8a3d,
+    secondary: 0xc2410c,
+    accent: 0xffc59a,
+    speed: 1.35,
+    turbulence: 0.32,
     heading: 'Executando',
   },
   approval_required: {
     primary: 0xff4d4d,
-    secondary: 0xdc2626,
+    secondary: 0xff1f3d,
     accent: 0xffffff,
-    speed: 1.9,
-    turbulence: 0.42,
-    heading: 'Aprovação pendente',
+    speed: 2.0,
+    turbulence: 0.44,
+    heading: 'Aprovação',
   },
 };
 
@@ -107,7 +107,7 @@ export function NeuralCoreScene({
     const initial = getSize();
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(46, initial.width / initial.height, 0.1, 100);
-    camera.position.z = compact ? 6.8 : 6.2;
+    camera.position.z = compact ? 6.6 : 6.0;
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -125,7 +125,7 @@ export function NeuralCoreScene({
     const disposables: Array<{ dispose: () => void }> = [];
 
     // 1. Flowing luminous plasma energy ribbons (organic undulating 3D loops)
-    const ribbonCount = 9;
+    const ribbonCount = 13;
     const segments = 160;
     const ribbons: RibbonSpec[] = [];
 
@@ -140,7 +140,7 @@ export function NeuralCoreScene({
           ? STATE_PALETTE[stateRef.current].secondary
           : STATE_PALETTE[stateRef.current].primary,
         transparent: true,
-        opacity: 0.16 + (i % 4) * 0.08,
+        opacity: 0.34 + (i % 4) * 0.14,
         blending: THREE.AdditiveBlending,
       });
 
@@ -170,7 +170,7 @@ export function NeuralCoreScene({
     // 2. Concentric precision HUD rings
     const hudRings: THREE.Mesh[] = [];
     const ringRadii = [0.92, 1.18, 1.44, 2.38];
-    const ringOpacity = [0.08, 0.05, 0.1, 0.06];
+    const ringOpacity = [0.22, 0.1, 0.18, 0.1];
     const ringMaterials: THREE.MeshBasicMaterial[] = [];
 
     for (let i = 0; i < ringRadii.length; i++) {
@@ -194,7 +194,7 @@ export function NeuralCoreScene({
     const coreMat = new THREE.MeshBasicMaterial({
       color: STATE_PALETTE[stateRef.current].secondary,
       transparent: true,
-      opacity: 0.12,
+      opacity: 0.2,
       blending: THREE.AdditiveBlending,
     });
     const coreDisc = new THREE.Mesh(coreGeo, coreMat);
@@ -202,7 +202,7 @@ export function NeuralCoreScene({
     disposables.push(coreGeo, coreMat);
 
     // 4. Floating neural star/energy particles around the vortex 
-    const particleCount = 220;
+    const particleCount = 420;
     const pPositions = new Float32Array(particleCount * 3);
     for (let i = 0; i < particleCount; i++) {
       const r = 1.65 + Math.random() * 3.8;
@@ -216,9 +216,9 @@ export function NeuralCoreScene({
     particleGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
     const particleMat = new THREE.PointsMaterial({
       color: STATE_PALETTE[stateRef.current].primary,
-      size: 0.028,
+      size: 0.034,
       transparent: true,
-      opacity: 0.4,
+      opacity: 0.7,
       blending: THREE.AdditiveBlending,
     });
     const particles = new THREE.Points(particleGeo, particleMat);
@@ -329,20 +329,19 @@ export function NeuralCoreScene({
 
   return (
     <div
-      className={`core ${compact ? 'core--compact' : ''}`}
+      className={`core core--${coreState} ${compact ? 'core--compact' : ''}`}
       data-testid="neural-core-3d"
       data-core-state={coreState}
     >
-      <div className="core-status">
-        <span className={`core-status-dot core-status-dot--${coreState}`} />
-        <span>{palette.heading}</span>
-      </div>
-
+      <div className="core-glow" aria-hidden="true" />
       <div ref={containerRef} className="core-canvas" />
 
-      {statusLine && coreState !== 'idle' && (
-        <p className="core-statusline">{statusLine}</p>
-      )}
+      <div className="core-label">
+        <span className="core-label-title">{palette.heading}</span>
+        {statusLine && coreState !== 'idle' && (
+          <span className="core-label-sub">{statusLine}</span>
+        )}
+      </div>
     </div>
   );
 }

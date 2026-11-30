@@ -5,12 +5,14 @@ import { describe, expect, it } from 'vitest';
 import App from './App';
 
 describe('ULTRON Neural HUD (App)', () => {
-  it('renders the HUD with 3D core and sessions, and opens the audit monitor', async () => {
+  it('renders the HUD with the 3D core and opens sessions and the audit monitor', async () => {
     const user = userEvent.setup();
     render(<App />);
 
     expect(screen.getByRole('heading', { name: 'Ultron' })).toBeInTheDocument();
     expect(screen.getByTestId('neural-core-3d')).toHaveAttribute('data-core-state', 'idle');
+
+    await user.click(screen.getByRole('button', { name: 'Sessões' }));
     expect(screen.getByTestId('sessions-panel')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Auditoria' }));
@@ -21,6 +23,7 @@ describe('ULTRON Neural HUD (App)', () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(screen.getByRole('button', { name: 'Sessões' }));
     await user.click(screen.getByRole('button', { name: /Nova Sessão/i }));
     expect(screen.getByText(/Sessão Neural #/i)).toBeInTheDocument();
   });
