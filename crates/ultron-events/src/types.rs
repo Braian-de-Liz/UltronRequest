@@ -20,6 +20,9 @@ pub const AGENT_TURN_COMPLETED: &str = "agent.turn_completed";
 pub const AGENT_TURN_FAILED: &str = "agent.turn_failed";
 pub const AGENT_TURN_CANCELLED: &str = "agent.turn_cancelled";
 pub const AGENT_DIED: &str = "agent.died";
+/// Rodada de ferramentas do Native Engine (texto, chamadas e resultados),
+/// usada para reconstruir o histórico enviado ao modelo.
+pub const AGENT_TOOL_ROUND: &str = "agent.tool_round";
 pub const AGENT_PROCESS_STARTED: &str = "agent.process_started";
 pub const AGENT_PROCESS_EXITED: &str = "agent.process_exited";
 
@@ -29,3 +32,6 @@ pub const HOOK_SESSION_START: &str = "hook.session_start";
 pub const HOOK_SESSION_END: &str = "hook.session_end";
 pub const HOOK_NOTIFICATION: &str = "hook.notification";
 pub const HOOK_STOP: &str = "hook.stop";
+
+pub const APPROVAL_REQUESTED: &str = "approval.requested";
+pub const APPROVAL_RESOLVED: &str = "approval.resolved";

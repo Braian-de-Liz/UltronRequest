@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,7 @@ struct Inner {
     bus: EventBus,
     ports: Ports,
     sessions: SessionManager,
+    turn_timeout: Duration,
     agents: RwLock<HashMap<String, RegisteredAgent>>,
     llms: RwLock<HashMap<String, Arc<dyn LlmProvider>>>,
     slots: std::sync::Mutex<HashMap<(Uuid, String), Slot>>,
@@ -136,13 +138,20 @@ struct Turn<'a> {
 }
 
 impl ChatService {
-    pub(crate) fn new(store: Store, bus: EventBus, ports: Ports, sessions: SessionManager) -> Self {
+    pub(crate) fn new(
+        store: Store,
+        bus: EventBus,
+        ports: Ports,
+        sessions: SessionManager,
+        turn_timeout: Duration,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 store,
                 bus,
                 ports,
                 sessions,
+                turn_timeout,
                 agents: RwLock::new(HashMap::new()),
                 llms: RwLock::new(HashMap::new()),
                 slots: std::sync::Mutex::new(HashMap::new()),
@@ -263,16 +272,51 @@ impl ChatService {
         {
             // A sessão do provedor pode estar perdida: reabre no próximo turno.
             *live = None;
+            self.persist_partial(
+                &turn,
+                "",
+                &format!("o provedor recusou a mensagem ({source})"),
+            )
+            .await?;
             return Err(CoreError::Provider {
                 provider: provider_id.to_owned(),
                 source,
             });
         }
 
+        let provider_session_id = open.provider_session_id.clone();
+        let deadline = tokio::time::Instant::now() + self.inner.turn_timeout;
         let mut reply = String::new();
         loop {
-            let next = open.events.recv().await;
             let base = json!({ "provider_id": provider_id });
+            let next = match tokio::time::timeout_at(deadline, open.events.recv()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    // Provedor travado: cancela, registra o que veio e libera a sessão.
+                    let _ = agent.provider.cancel(&provider_session_id).await;
+                    *live = None;
+                    let after_secs = self.inner.turn_timeout.as_secs();
+                    self.persist_partial(&turn, &reply, "o turno passou do tempo limite")
+                        .await?;
+                    self.emit(
+                        &turn,
+                        types::AGENT_TURN_FAILED,
+                        with(
+                            base,
+                            json!({ "message": "timeout", "after_secs": after_secs }),
+                        ),
+                    )
+                    .await?;
+                    self.inner
+                        .sessions
+                        .interrupt(session_id, "turn_timeout")
+                        .await?;
+                    return Err(CoreError::TurnTimedOut {
+                        session_id,
+                        after_secs,
+                    });
+                }
+            };
             match next {
                 Some(AgentEvent::TextDelta { text }) => {
                     reply.push_str(&text);
@@ -312,6 +356,8 @@ impl ChatService {
                 }
                 Some(AgentEvent::Cancelled) => {
                     *live = None;
+                    self.persist_partial(&turn, &reply, "turno cancelado")
+                        .await?;
                     self.emit(&turn, types::AGENT_TURN_CANCELLED, base).await?;
                     self.inner
                         .sessions
@@ -320,6 +366,8 @@ impl ChatService {
                     return Err(CoreError::TurnCancelled(session_id));
                 }
                 Some(AgentEvent::Failed { message }) => {
+                    self.persist_partial(&turn, &reply, &format!("o agente falhou: {message}"))
+                        .await?;
                     let fields = json!({ "message": message });
                     self.emit(&turn, types::AGENT_TURN_FAILED, with(base, fields))
                         .await?;
@@ -328,6 +376,8 @@ impl ChatService {
                 None => {
                     // Canal fechado sem fim de turno: o agente morreu.
                     *live = None;
+                    self.persist_partial(&turn, &reply, "o agente encerrou no meio do turno")
+                        .await?;
                     self.emit(&turn, types::AGENT_DIED, base).await?;
                     self.inner
                         .sessions
@@ -529,6 +579,39 @@ impl ChatService {
         Ok(message_id)
     }
 
+    /// Grava como resposta o que o agente chegou a produzir, com o motivo da
+    /// interrupção, para que a conversa nunca fique com uma pergunta sem
+    /// resposta depois de recarregar (achado A6).
+    async fn persist_partial(
+        &self,
+        turn: &Turn<'_>,
+        partial: &str,
+        reason: &str,
+    ) -> Result<Uuid, CoreError> {
+        let content = interrupted_reply(partial, reason);
+        let message_id = self.inner.ports.ids.new_id();
+        let event = self.build(
+            types::MESSAGE_CREATED,
+            turn.session_id,
+            Some(turn.cause),
+            json!({
+                "message_id": message_id.to_string(),
+                "role": Role::Assistant.as_str(),
+                "provider_id": turn.provider_id,
+                "partial": true,
+            }),
+        );
+        self.inner
+            .store
+            .append_message(
+                self.message(message_id, turn.session_id, Role::Assistant, &content),
+                vec![event.clone()],
+            )
+            .await?;
+        self.inner.bus.publish(event);
+        Ok(message_id)
+    }
+
     async fn emit(
         &self,
         turn: &Turn<'_>,
@@ -568,6 +651,19 @@ impl ChatService {
             content: content.to_owned(),
             created_at: self.inner.ports.clock.now(),
         }
+    }
+}
+
+/// Marcador que encerra uma resposta interrompida.
+pub const INTERRUPTED_MARKER: &str = "⚠ Turno interrompido:";
+
+/// Texto gravado para um turno que não terminou normalmente.
+pub fn interrupted_reply(partial: &str, reason: &str) -> String {
+    let partial = partial.trim_end();
+    if partial.is_empty() {
+        format!("{INTERRUPTED_MARKER} {reason}.")
+    } else {
+        format!("{partial}\n\n{INTERRUPTED_MARKER} {reason}.")
     }
 }
 

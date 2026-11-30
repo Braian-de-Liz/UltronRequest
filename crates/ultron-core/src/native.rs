@@ -5,12 +5,12 @@
 //! e auditada pelo `PolicyEngine`**. Resultados de ferramentas nunca alteram a
 //! política nem o perfil de autonomia.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::sync::watch;
 use ultron_events::{Event, EventSource, types};
@@ -18,14 +18,20 @@ use ultron_providers::{
     LlmError, LlmEvent, LlmEventStream, LlmMessage, LlmProvider, LlmRequest, StopReason,
     ToolUseCall,
 };
-use ultron_security::{AuditSink, PolicyDecision, PolicyEngine, PolicyRequest, ToolCall};
+use ultron_security::{
+    AuditSink, PolicyDecision, PolicyEngine, PolicyRequest, ToolCall, redact_json,
+};
 use ultron_storage::MessageRecord;
 use uuid::Uuid;
 
 use crate::{
-    CoreError, Role, SessionCommand, SessionState, Sleeper, TokioSleeper, ToolExecution,
-    ToolOutput, ToolRuntime, UltronCore,
+    ApprovalGate, ApprovalRequest, ApprovalResponse, CoreError, DenyAllGate, Role, SessionCommand,
+    SessionState, Sleeper, TokioSleeper, ToolExecution, ToolOutput, ToolRuntime, UltronCore,
+    interrupted_reply,
 };
+
+/// Tamanho máximo de cada texto de ferramenta guardado no histórico.
+const MAX_HISTORY_TOOL_BYTES: usize = 32 * 1024;
 
 /// Configuração do loop nativo.
 #[derive(Debug, Clone)]
@@ -37,6 +43,12 @@ pub struct NativeConfig {
     pub max_retries: usize,
     pub base_backoff_secs: u64,
     pub max_tokens: Option<u32>,
+    /// Prompt de sistema enviado antes do histórico (persona e regras).
+    pub system_prompt: Option<String>,
+    /// Tempo máximo do turno inteiro, incluindo ferramentas (achado A7).
+    pub turn_timeout: Duration,
+    /// Quanto tempo o turno espera pela decisão humana antes de desistir.
+    pub approval_timeout: Duration,
 }
 
 impl NativeConfig {
@@ -49,6 +61,9 @@ impl NativeConfig {
             max_retries: 3,
             base_backoff_secs: 1,
             max_tokens: None,
+            system_prompt: None,
+            turn_timeout: Duration::from_secs(15 * 60),
+            approval_timeout: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -66,6 +81,8 @@ pub enum NativeError {
     CycleDetected { tool: String, call_hash: String },
     #[error("turno cancelado na sessão {0}")]
     Cancelled(Uuid),
+    #[error("o turno da sessão {session_id} passou do tempo limite de {after_secs}s")]
+    TimedOut { session_id: Uuid, after_secs: u64 },
 }
 
 /// Resultado observável de um turno no Native Engine.
@@ -87,7 +104,23 @@ pub struct NativeEngine<A: AuditSink> {
     tools: Arc<dyn ToolRuntime>,
     policy: Mutex<PolicyEngine<A>>,
     sleeper: Arc<dyn Sleeper>,
+    approvals: Arc<dyn ApprovalGate>,
     config: NativeConfig,
+}
+
+/// Uma rodada de ferramentas, guardada para reconstruir o histórico (A8).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ToolRound {
+    text: String,
+    calls: Vec<ToolUseCall>,
+    results: Vec<ToolRoundResult>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ToolRoundResult {
+    call_id: String,
+    content: String,
+    is_error: bool,
 }
 
 impl<A: AuditSink> NativeEngine<A> {
@@ -104,6 +137,7 @@ impl<A: AuditSink> NativeEngine<A> {
             tools,
             policy: Mutex::new(policy),
             sleeper: Arc::new(TokioSleeper),
+            approvals: Arc::new(DenyAllGate),
             config,
         }
     }
@@ -111,6 +145,24 @@ impl<A: AuditSink> NativeEngine<A> {
     pub fn with_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
         self.sleeper = sleeper;
         self
+    }
+
+    /// Define quem responde aos pedidos de aprovação. Sem isso, toda chamada
+    /// que exige aprovação é negada.
+    pub fn with_approval_gate(mut self, gate: Arc<dyn ApprovalGate>) -> Self {
+        self.approvals = gate;
+        self
+    }
+
+    /// Troca a política (ex.: o usuário mudou o perfil de autonomia). Vale a
+    /// partir da próxima decisão; aprovações pendentes da política antiga
+    /// deixam de existir.
+    pub fn replace_policy(&self, policy: PolicyEngine<A>) {
+        *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
+    }
+
+    pub fn llm_id(&self) -> &str {
+        self.llm.id()
     }
 
     /// Envia uma mensagem do usuário e executa o loop nativo até a resposta final.
@@ -133,12 +185,68 @@ impl<A: AuditSink> NativeEngine<A> {
         self.ensure_session_active(session_id).await?;
 
         let user_message_id = self.persist_user_message(session_id, user_text).await?;
+        let mut streamed = String::new();
+        let result = tokio::time::timeout(
+            self.config.turn_timeout,
+            self.run_turn(session_id, user_message_id, &mut cancel, &mut streamed),
+        )
+        .await;
+
+        match result {
+            Ok(Ok(outcome)) => Ok(outcome),
+            Ok(Err(err)) => {
+                // Grava o que chegou a ser dito e o motivo (achado A6).
+                let reason = match &err {
+                    NativeError::Cancelled(_) => String::from("turno cancelado"),
+                    other => other.to_string(),
+                };
+                self.persist_interrupted(session_id, user_message_id, &streamed, &reason)
+                    .await?;
+                Err(err)
+            }
+            Err(_) => {
+                let after_secs = self.config.turn_timeout.as_secs();
+                self.persist_interrupted(
+                    session_id,
+                    user_message_id,
+                    &streamed,
+                    "o turno passou do tempo limite",
+                )
+                .await?;
+                self.record_provider_event(
+                    session_id,
+                    user_message_id,
+                    types::AGENT_TURN_FAILED,
+                    json!({ "message": "timeout", "after_secs": after_secs }),
+                )
+                .await?;
+                let _ = self
+                    .core
+                    .sessions()
+                    .interrupt(session_id, "turn_timeout")
+                    .await;
+                Err(NativeError::TimedOut {
+                    session_id,
+                    after_secs,
+                })
+            }
+        }
+    }
+
+    async fn run_turn(
+        &self,
+        session_id: Uuid,
+        user_message_id: Uuid,
+        cancel: &mut watch::Receiver<bool>,
+        streamed: &mut String,
+    ) -> Result<NativeOutcome, NativeError> {
         let mut messages = self.load_history(session_id).await?;
         let mut seen_calls: HashSet<(String, String)> = HashSet::new();
         let mut total_thinking = String::new();
+        let tools = self.tools.definitions();
 
         for iteration in 1..=self.config.max_iterations {
-            if self.is_cancelled(&cancel) {
+            if self.is_cancelled(cancel) {
                 self.handle_cancellation(session_id, user_message_id)
                     .await?;
                 return Err(NativeError::Cancelled(session_id));
@@ -148,10 +256,11 @@ impl<A: AuditSink> NativeEngine<A> {
                 model: self.config.model.clone(),
                 messages: messages.clone(),
                 max_tokens: self.config.max_tokens,
+                tools: tools.clone(),
             };
 
             let mut stream = self
-                .stream_with_retry(&request, session_id, user_message_id, &mut cancel)
+                .stream_with_retry(&request, session_id, user_message_id, cancel)
                 .await?;
 
             let mut turn_text = String::new();
@@ -159,7 +268,7 @@ impl<A: AuditSink> NativeEngine<A> {
             let mut stop_reason: Option<StopReason> = None;
 
             loop {
-                if self.is_cancelled(&cancel) {
+                if self.is_cancelled(cancel) {
                     self.handle_cancellation(session_id, user_message_id)
                         .await?;
                     return Err(NativeError::Cancelled(session_id));
@@ -168,7 +277,7 @@ impl<A: AuditSink> NativeEngine<A> {
                 let next_event = tokio::select! {
                     biased;
                     _ = cancel.changed() => {
-                        if self.is_cancelled(&cancel) {
+                        if self.is_cancelled(cancel) {
                             self.handle_cancellation(session_id, user_message_id).await?;
                             return Err(NativeError::Cancelled(session_id));
                         }
@@ -184,6 +293,7 @@ impl<A: AuditSink> NativeEngine<A> {
                 match event {
                     LlmEvent::TextDelta { text } => {
                         turn_text.push_str(&text);
+                        streamed.push_str(&text);
                         self.record_provider_event(
                             session_id,
                             user_message_id,
@@ -234,10 +344,18 @@ impl<A: AuditSink> NativeEngine<A> {
                 });
             }
 
-            messages.push(LlmMessage::assistant(turn_text, tool_calls.clone()));
+            messages.push(LlmMessage::assistant(turn_text.clone(), tool_calls.clone()));
+            if !turn_text.is_empty() {
+                streamed.push_str("\n\n");
+            }
+            let mut round = ToolRound {
+                text: turn_text,
+                calls: tool_calls.clone(),
+                results: Vec::new(),
+            };
 
             for call in tool_calls {
-                if self.is_cancelled(&cancel) {
+                if self.is_cancelled(cancel) {
                     self.handle_cancellation(session_id, user_message_id)
                         .await?;
                     return Err(NativeError::Cancelled(session_id));
@@ -250,12 +368,19 @@ impl<A: AuditSink> NativeEngine<A> {
                     json!({
                         "call_id": call.call_id,
                         "name": call.name,
+                        "input": redact_json(&call.input),
                     }),
                 )
                 .await?;
 
                 let output = self
-                    .evaluate_and_run_tool(session_id, &call, &mut seen_calls)
+                    .evaluate_and_run_tool(
+                        session_id,
+                        user_message_id,
+                        &call,
+                        &mut seen_calls,
+                        cancel,
+                    )
                     .await?;
 
                 self.record_provider_event(
@@ -270,12 +395,27 @@ impl<A: AuditSink> NativeEngine<A> {
                 )
                 .await?;
 
+                round.results.push(ToolRoundResult {
+                    call_id: call.call_id.clone(),
+                    content: truncate_utf8(&output.content, MAX_HISTORY_TOOL_BYTES),
+                    is_error: output.is_error,
+                });
                 messages.push(LlmMessage::tool_result(
                     call.call_id,
                     output.content,
                     output.is_error,
                 ));
             }
+
+            // A rodada vai para o histórico para que o próximo turno saiba o
+            // que as ferramentas devolveram (achado A8).
+            self.record_provider_event(
+                session_id,
+                user_message_id,
+                types::AGENT_TOOL_ROUND,
+                serde_json::to_value(&round).unwrap_or(Value::Null),
+            )
+            .await?;
         }
 
         Err(NativeError::MaxIterationsReached(
@@ -286,8 +426,10 @@ impl<A: AuditSink> NativeEngine<A> {
     async fn evaluate_and_run_tool(
         &self,
         session_id: Uuid,
+        cause: Uuid,
         call: &ToolUseCall,
         seen_calls: &mut HashSet<(String, String)>,
+        cancel: &mut watch::Receiver<bool>,
     ) -> Result<ToolOutput, NativeError> {
         let parsed = PolicyRequest::parse(ToolCall {
             session_id,
@@ -313,10 +455,16 @@ impl<A: AuditSink> NativeEngine<A> {
         }
 
         let now = self.core.ports().clock.now();
-        let decision = {
+        let mut decision = {
             let mut policy = self.policy.lock().unwrap_or_else(|e| e.into_inner());
             policy.decide(&request, now)
         };
+
+        if let PolicyDecision::RequireApproval { reason, .. } = &decision {
+            decision = self
+                .ask_approval(session_id, cause, &request, call, reason, cancel)
+                .await?;
+        }
 
         match decision {
             PolicyDecision::Allow { .. } => {
@@ -336,6 +484,123 @@ impl<A: AuditSink> NativeEngine<A> {
                 Ok(ToolOutput::err(reason))
             }
         }
+    }
+
+    /// Pausa o turno e pergunta ao humano (achado A5). Aprovado, concede a
+    /// aprovação para esta chamada exata e decide de novo: quem libera a
+    /// execução continua sendo o `PolicyEngine`.
+    async fn ask_approval(
+        &self,
+        session_id: Uuid,
+        cause: Uuid,
+        request: &PolicyRequest,
+        call: &ToolUseCall,
+        reason: &str,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Result<PolicyDecision, NativeError> {
+        let approval = ApprovalRequest {
+            approval_id: self.core.ports().ids.new_id(),
+            session_id,
+            provider_id: self.llm.id().to_owned(),
+            tool: call.name.clone(),
+            input: redact_json(&call.input),
+            call_hash: request.call_hash(),
+            reason: reason.to_owned(),
+        };
+        self.record_provider_event(
+            session_id,
+            cause,
+            types::APPROVAL_REQUESTED,
+            serde_json::to_value(&approval).unwrap_or(Value::Null),
+        )
+        .await?;
+
+        let approval_id = approval.approval_id;
+        let response = tokio::select! {
+            biased;
+            _ = wait_cancelled(cancel) => {
+                self.record_provider_event(
+                    session_id,
+                    cause,
+                    types::APPROVAL_RESOLVED,
+                    json!({ "approval_id": approval_id, "response": "cancelled" }),
+                )
+                .await?;
+                self.handle_cancellation(session_id, cause).await?;
+                return Err(NativeError::Cancelled(session_id));
+            }
+            response = tokio::time::timeout(
+                self.config.approval_timeout,
+                self.approvals.request(approval),
+            ) => response.unwrap_or(ApprovalResponse::TimedOut),
+        };
+
+        self.record_provider_event(
+            session_id,
+            cause,
+            types::APPROVAL_RESOLVED,
+            json!({ "approval_id": approval_id, "response": response.as_str() }),
+        )
+        .await?;
+
+        Ok(match response {
+            ApprovalResponse::Approved => {
+                let now = self.core.ports().clock.now();
+                let mut policy = self.policy.lock().unwrap_or_else(|e| e.into_inner());
+                match policy.grant_pending_approval(
+                    request,
+                    approval_id,
+                    now,
+                    chrono::Duration::minutes(5),
+                ) {
+                    Some(_) => policy.decide(request, now),
+                    None => PolicyDecision::deny("aprovação não corresponde à chamada pendente"),
+                }
+            }
+            ApprovalResponse::Denied => PolicyDecision::deny("negado pelo usuário"),
+            ApprovalResponse::TimedOut => PolicyDecision::deny("aprovação expirou sem resposta"),
+        })
+    }
+
+    async fn persist_interrupted(
+        &self,
+        session_id: Uuid,
+        cause: Uuid,
+        partial: &str,
+        reason: &str,
+    ) -> Result<(), CoreError> {
+        let content = interrupted_reply(partial, reason);
+        let message_id = self.core.ports().ids.new_id();
+        let now = self.core.ports().clock.now();
+        let record = MessageRecord {
+            id: message_id,
+            session_id,
+            role: Role::Assistant.as_str().to_owned(),
+            content: content.clone(),
+            created_at: now,
+        };
+        let mut event = Event::new(
+            self.core.ports().ids.new_id(),
+            types::MESSAGE_CREATED,
+            now,
+            session_id,
+            EventSource::Provider {
+                id: self.llm.id().to_owned(),
+            },
+            json!({
+                "message_id": message_id,
+                "role": Role::Assistant.as_str(),
+                "content": content,
+                "partial": true,
+            }),
+        );
+        event.causation_id = Some(cause);
+        self.core
+            .store()
+            .append_message(record, vec![event.clone()])
+            .await?;
+        self.core.events().publish(event);
+        Ok(())
     }
 
     async fn stream_with_retry(
@@ -520,14 +785,80 @@ impl<A: AuditSink> NativeEngine<A> {
         Ok(())
     }
 
+    /// Histórico enviado ao modelo: prompt de sistema, mensagens e as rodadas
+    /// de ferramentas de cada turno, na ordem em que aconteceram (achado A8).
     async fn load_history(&self, session_id: Uuid) -> Result<Vec<LlmMessage>, CoreError> {
         let records = self.core.store().list_messages(session_id).await?;
-        Ok(records
-            .into_iter()
-            .map(|m| match Role::parse(&m.role) {
-                Some(Role::Assistant) => LlmMessage::assistant(m.content, Vec::new()),
-                _ => LlmMessage::user(m.content),
-            })
-            .collect())
+        let mut rounds: HashMap<Uuid, Vec<ToolRound>> = HashMap::new();
+        for stored in self
+            .core
+            .store()
+            .list_events_by_correlation(session_id)
+            .await?
+        {
+            let event = stored.event;
+            if event.event_type != types::AGENT_TOOL_ROUND {
+                continue;
+            }
+            let (Some(cause), Ok(round)) = (
+                event.causation_id,
+                serde_json::from_value::<ToolRound>(event.payload),
+            ) else {
+                continue;
+            };
+            rounds.entry(cause).or_default().push(round);
+        }
+
+        let mut history = Vec::with_capacity(records.len() + 1);
+        if let Some(prompt) = self.config.system_prompt.as_deref()
+            && !prompt.trim().is_empty()
+        {
+            history.push(LlmMessage::system(prompt));
+        }
+        for m in records {
+            let is_user = !matches!(Role::parse(&m.role), Some(Role::Assistant));
+            let id = m.id;
+            history.push(if is_user {
+                LlmMessage::user(m.content)
+            } else {
+                LlmMessage::assistant(m.content, Vec::new())
+            });
+            if is_user && let Some(turn_rounds) = rounds.remove(&id) {
+                for round in turn_rounds {
+                    history.push(LlmMessage::assistant(round.text, round.calls));
+                    for result in round.results {
+                        history.push(LlmMessage::tool_result(
+                            result.call_id,
+                            result.content,
+                            result.is_error,
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(history)
     }
+}
+
+/// Resolve quando o sinal de cancelamento vira `true` (ou o emissor some).
+async fn wait_cancelled(cancel: &mut watch::Receiver<bool>) {
+    loop {
+        if *cancel.borrow() {
+            return;
+        }
+        if cancel.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+fn truncate_utf8(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… [truncado]", &text[..end])
 }

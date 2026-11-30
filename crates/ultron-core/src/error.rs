@@ -36,6 +36,9 @@ pub enum CoreError {
     #[error("o turno da sessão {0} foi cancelado")]
     TurnCancelled(Uuid),
 
+    #[error("o turno da sessão {session_id} passou do tempo limite de {after_secs}s")]
+    TurnTimedOut { session_id: Uuid, after_secs: u64 },
+
     #[error("dado inválido: {0}")]
     InvalidData(String),
 

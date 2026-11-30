@@ -20,6 +20,7 @@ pub use kiro::{
 };
 pub use llm::{
     LlmError, LlmEvent, LlmEventSender, LlmEventStream, LlmMessage, LlmProvider, LlmRequest,
-    LlmResult, LlmRole, ModelCapabilities, StopReason, ToolUseCall, llm_event_channel,
+    LlmResult, LlmRole, ModelCapabilities, StopReason, ToolDefinition, ToolUseCall,
+    llm_event_channel,
 };
 pub use sse::{SseFixtureProvider, SseFormat, decode_anthropic_sse, decode_openai_sse};

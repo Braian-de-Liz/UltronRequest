@@ -173,3 +173,69 @@ impl Sleeper for ManualClockSleeper {
         self.clock.advance(delta);
     }
 }
+
+/// `ApprovalGate` roteirizada: devolve as respostas na ordem em que foram
+/// enfileiradas (ou a padrão) e guarda cada pedido recebido.
+#[derive(Debug)]
+pub struct ScriptedApprovals {
+    inner: Mutex<ScriptedApprovalsInner>,
+    hang: bool,
+}
+
+#[derive(Debug, Default)]
+struct ScriptedApprovalsInner {
+    responses: std::collections::VecDeque<ultron_core::ApprovalResponse>,
+    fallback: Option<ultron_core::ApprovalResponse>,
+    requests: Vec<ultron_core::ApprovalRequest>,
+}
+
+impl ScriptedApprovals {
+    /// Responde sempre `response` quando a fila está vazia.
+    pub fn always(response: ultron_core::ApprovalResponse) -> Self {
+        Self {
+            inner: Mutex::new(ScriptedApprovalsInner {
+                fallback: Some(response),
+                ..Default::default()
+            }),
+            hang: false,
+        }
+    }
+
+    /// Nunca responde (para testar o tempo limite da aprovação).
+    pub fn never() -> Self {
+        Self {
+            inner: Mutex::new(ScriptedApprovalsInner::default()),
+            hang: true,
+        }
+    }
+
+    pub fn push(&self, response: ultron_core::ApprovalResponse) {
+        self.lock().responses.push_back(response);
+    }
+
+    pub fn requests(&self) -> Vec<ultron_core::ApprovalRequest> {
+        self.lock().requests.clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ScriptedApprovalsInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[async_trait]
+impl ultron_core::ApprovalGate for ScriptedApprovals {
+    async fn request(
+        &self,
+        request: ultron_core::ApprovalRequest,
+    ) -> ultron_core::ApprovalResponse {
+        let response = {
+            let mut inner = self.lock();
+            inner.requests.push(request);
+            inner.responses.pop_front().or(inner.fallback)
+        };
+        match response {
+            Some(response) if !self.hang => response,
+            _ => std::future::pending().await,
+        }
+    }
+}

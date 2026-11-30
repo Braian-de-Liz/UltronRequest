@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use ultron_providers::ToolDefinition;
 use uuid::Uuid;
 
 /// Chamada de ferramenta já autorizada pelo Policy Engine.
@@ -44,6 +45,11 @@ impl ToolOutput {
 #[async_trait]
 pub trait ToolRuntime: Send + Sync + std::fmt::Debug {
     async fn run(&self, call: ToolExecution) -> ToolOutput;
+
+    /// Ferramentas oferecidas ao modelo. Oferecer não autoriza nada.
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        Vec::new()
+    }
 }
 
 /// Porta de espera para backoff de retries (permite testar `Retry-After` sem

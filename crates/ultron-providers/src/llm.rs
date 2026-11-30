@@ -110,12 +110,24 @@ impl LlmMessage {
     }
 }
 
+/// Ferramenta oferecida ao modelo: nome, descrição e JSON Schema da entrada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
 /// Requisição para um turno de inferência no Native Engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmRequest {
     pub model: String,
     pub messages: Vec<LlmMessage>,
     pub max_tokens: Option<u32>,
+    /// Ferramentas que o modelo pode chamar. Oferecer não autoriza: toda
+    /// chamada ainda passa pelo `PolicyEngine`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolDefinition>,
 }
 
 /// Motivo de término de uma resposta em streaming.

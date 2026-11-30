@@ -138,6 +138,7 @@ mod tests {
             model: "fake-model".to_owned(),
             messages: vec![LlmMessage::user("oi")],
             max_tokens: None,
+            tools: Vec::new(),
         }
     }
 

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::json;
 use ultron_events::{Event, EventBus, EventSource, types};
@@ -14,6 +15,9 @@ pub struct CoreConfig {
     pub data_dir: PathBuf,
     /// Capacidade do Event Bus em memória.
     pub event_capacity: usize,
+    /// Tempo máximo de um turno de agente. Um provedor travado não pode
+    /// prender a sessão para sempre (achado A7).
+    pub turn_timeout: Duration,
 }
 
 impl CoreConfig {
@@ -21,6 +25,7 @@ impl CoreConfig {
         Self {
             data_dir: data_dir.into(),
             event_capacity: 1024,
+            turn_timeout: Duration::from_secs(15 * 60),
         }
     }
 
@@ -51,7 +56,13 @@ impl UltronCore {
         let run_id = ports.ids.new_id();
 
         let interrupted = sessions.interrupt_active("core_restart").await?;
-        let chat = ChatService::new(store.clone(), bus.clone(), ports.clone(), sessions.clone());
+        let chat = ChatService::new(
+            store.clone(),
+            bus.clone(),
+            ports.clone(),
+            sessions.clone(),
+            config.turn_timeout,
+        );
 
         let core = Self {
             store,

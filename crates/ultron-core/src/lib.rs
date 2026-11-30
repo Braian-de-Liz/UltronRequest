@@ -1,6 +1,7 @@
 //! Núcleo do Ultron. Não depende de Tauri, rede, provedores nem vault
 //! (critérios 1 e 10 do MVP).
 
+mod approval;
 mod chat;
 mod core;
 mod ecosystem;
@@ -14,7 +15,10 @@ mod secret;
 mod session;
 mod tools;
 
-pub use crate::chat::{ChatMessage, ChatService, Role, TurnOutcome};
+pub use crate::approval::{ApprovalGate, ApprovalRequest, ApprovalResponse, DenyAllGate};
+pub use crate::chat::{
+    ChatMessage, ChatService, INTERRUPTED_MARKER, Role, TurnOutcome, interrupted_reply,
+};
 pub use crate::core::{CoreConfig, UltronCore};
 pub use ecosystem::{HookEvent, HookIngestor, ProcessObserver};
 pub use error::CoreError;

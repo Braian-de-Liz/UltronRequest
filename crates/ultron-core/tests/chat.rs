@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use ultron_core::{CoreConfig, CoreError, Ports, Role, SessionState, UltronCore};
+use ultron_core::{
+    CoreConfig, CoreError, INTERRUPTED_MARKER, Ports, Role, SessionState, UltronCore,
+};
 use ultron_events::types;
 use ultron_providers::{AgentEvent, AgentMessage};
 use ultron_testkit::{ScriptedAgent, ScriptedTurn, deterministic_ports};
@@ -216,8 +218,16 @@ async fn critical_1_agent_dying_mid_turn_interrupts_session_and_next_message_rec
     let recorded = types_for(&core, s.id).await;
     assert!(recorded.contains(&types::AGENT_TEXT_DELTA.to_string()));
     assert_eq!(recorded.last().unwrap(), types::SESSION_UPDATED);
-    // Nenhuma resposta do assistente foi gravada para o turno perdido.
-    assert_eq!(core.chat().messages(s.id).await.unwrap().len(), 1);
+    // O que o agente chegou a dizer fica gravado, com o motivo (achado A6).
+    let messages = core.chat().messages(s.id).await.unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].role, Role::Assistant);
+    assert!(
+        messages[1].content.starts_with("parcial"),
+        "{:?}",
+        messages[1].content
+    );
+    assert!(messages[1].content.contains(INTERRUPTED_MARKER));
 
     // A próxima mensagem retoma a sessão e abre uma nova sessão do agente.
     let outcome = core.chat().send(s.id, AGENT, "2").await.unwrap();
@@ -324,7 +334,9 @@ async fn cancelled_turn_interrupts_session_and_records_the_event() {
     );
     let recorded = types_for(&core, s.id).await;
     assert!(recorded.contains(&types::AGENT_TURN_CANCELLED.to_string()));
-    assert_eq!(core.chat().messages(s.id).await.unwrap().len(), 1);
+    let messages = core.chat().messages(s.id).await.unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].content.contains("turno cancelado"));
 
     // A próxima mensagem retoma a sessão.
     assert_eq!(
@@ -408,4 +420,69 @@ async fn nfr_006_failing_provider_does_not_bring_down_core() {
         core.chat().send(s.id, "quebrado", "oi").await,
         Err(CoreError::ProviderNotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn a7_stuck_agent_times_out_cancels_and_keeps_partial_reply() {
+    let h = Harness::new();
+    let agent = Arc::new(ScriptedAgent::new(AGENT));
+    // Fala um pouco e nunca termina o turno.
+    agent.push_turn(ScriptedTurn::Reply(vec![AgentEvent::TextDelta {
+        text: "pensando".into(),
+    }]));
+    agent.push_turn(ScriptedTurn::text(&["voltei"]));
+    let mut config = CoreConfig::new(h.dir.path());
+    config.turn_timeout = std::time::Duration::from_millis(200);
+    let core = UltronCore::start(config, h.ports.clone()).await.unwrap();
+    core.chat().register_agent(agent.clone()).await.unwrap();
+    let s = core.sessions().create("x").await.unwrap();
+
+    let err = core.chat().send(s.id, AGENT, "1").await.unwrap_err();
+    assert!(
+        matches!(err, CoreError::TurnTimedOut { session_id, .. } if session_id == s.id),
+        "{err:?}"
+    );
+    assert_eq!(agent.cancelled().len(), 1, "o agente travado é cancelado");
+    assert_eq!(
+        core.sessions().get(s.id).await.unwrap().unwrap().state,
+        SessionState::Interrupted
+    );
+    let messages = core.chat().messages(s.id).await.unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].content.starts_with("pensando"));
+    assert!(messages[1].content.contains("tempo limite"));
+    assert!(
+        types_for(&core, s.id)
+            .await
+            .contains(&types::AGENT_TURN_FAILED.to_string())
+    );
+
+    // A sessão volta a funcionar no turno seguinte.
+    assert_eq!(
+        core.chat().send(s.id, AGENT, "2").await.unwrap().reply,
+        "voltei"
+    );
+}
+
+#[tokio::test]
+async fn a6_reported_failure_keeps_the_partial_reply_in_history() {
+    let h = Harness::new();
+    let agent = Arc::new(ScriptedAgent::new(AGENT));
+    agent.push_turn(ScriptedTurn::Reply(vec![
+        AgentEvent::TextDelta {
+            text: "metade da resposta".into(),
+        },
+        AgentEvent::Failed {
+            message: "limite de contexto".into(),
+        },
+    ]));
+    let core = h.start(&agent).await;
+    let s = core.sessions().create("x").await.unwrap();
+
+    core.chat().send(s.id, AGENT, "1").await.unwrap_err();
+    let messages = core.chat().messages(s.id).await.unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].role, Role::Assistant);
+    assert!(messages[1].content.starts_with("metade da resposta"));
+    assert!(messages[1].content.contains("limite de contexto"));
 }

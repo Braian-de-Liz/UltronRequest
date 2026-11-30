@@ -9,15 +9,15 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::watch;
 use ultron_core::{
-    Clock, CoreConfig, NativeConfig, NativeEngine, NativeError, Role, SessionState, ToolOutput,
-    UltronCore,
+    ApprovalResponse, Clock, CoreConfig, INTERRUPTED_MARKER, NativeConfig, NativeEngine,
+    NativeError, Role, SessionState, ToolOutput, UltronCore,
 };
 use ultron_events::types;
-use ultron_providers::{LlmError, LlmEvent, SseFixtureProvider, SseFormat, StopReason};
+use ultron_providers::{LlmError, LlmEvent, LlmRole, SseFixtureProvider, SseFormat, StopReason};
 use ultron_security::{AutonomyProfile, PolicyConfig, PolicyEngine, RiskLevel, ToolRule};
 use ultron_testkit::{
-    FakeTools, ManualClock, ManualClockSleeper, RecordingAudit, ScriptedAgent, ScriptedLlm,
-    ScriptedTurn, deterministic_ports,
+    FakeTools, ManualClock, ManualClockSleeper, RecordingAudit, ScriptedAgent, ScriptedApprovals,
+    ScriptedLlm, ScriptedTurn, deterministic_ports,
 };
 
 struct NativeHarness {
@@ -389,9 +389,12 @@ async fn cancellation_leaves_history_consistent() {
         SessionState::Interrupted
     );
 
+    // A pergunta não fica sem resposta: o motivo é gravado (achado A6).
     let messages = h.core.store().list_messages(session.id).await.unwrap();
-    assert_eq!(messages.len(), 1);
+    assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].role, Role::User.as_str());
+    assert_eq!(messages[1].role, Role::Assistant.as_str());
+    assert!(messages[1].content.contains("turno cancelado"));
 
     let events = h
         .core
@@ -523,6 +526,253 @@ async fn switching_between_agent_provider_and_native_engine_preserves_history_an
     // SQLite preserva as 4 mensagens em ordem na mesma sessão
     let stored_messages = h.core.store().list_messages(session.id).await.unwrap();
     assert_eq!(stored_messages.len(), 4);
+}
+
+fn write_turn() -> Vec<LlmEvent> {
+    vec![
+        LlmEvent::TextDelta {
+            text: "Vou escrever.".to_owned(),
+        },
+        LlmEvent::ToolUse {
+            call_id: "c_write".to_owned(),
+            name: "Write".to_owned(),
+            input: json!({ "file_path": "a.txt", "content": "x" }),
+        },
+        LlmEvent::Done {
+            stop_reason: StopReason::ToolUse,
+        },
+    ]
+}
+
+fn final_turn(text: &str) -> Vec<LlmEvent> {
+    vec![
+        LlmEvent::TextDelta {
+            text: text.to_owned(),
+        },
+        LlmEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a5_approved_call_pauses_the_turn_then_executes_exactly_once() {
+    let h = NativeHarness::new().await;
+    h.tools.set_output("Write", ToolOutput::ok("gravado"));
+    let llm = Arc::new(ScriptedLlm::new("anthropic"));
+    llm.push_turn(write_turn());
+    llm.push_turn(final_turn("Pronto."));
+    let gate = Arc::new(ScriptedApprovals::always(ApprovalResponse::Approved));
+    let engine = h
+        .engine(
+            llm.clone(),
+            h.policy_config(),
+            NativeConfig::new("m", h.dir.path()),
+        )
+        .with_approval_gate(gate.clone());
+    let session = h.core.sessions().create("aprovar").await.unwrap();
+
+    let outcome = engine.send(session.id, "escreva a.txt").await.unwrap();
+    assert_eq!(outcome.reply, "Pronto.");
+
+    let asked = gate.requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].tool, "Write");
+    assert_eq!(asked[0].session_id, session.id);
+    assert!(!asked[0].call_hash.is_empty());
+
+    let executed = h.tools.executed();
+    assert_eq!(executed.len(), 1);
+    assert_eq!(executed[0].call_hash, asked[0].call_hash);
+    assert!(
+        h.tools.unverified_calls().is_empty(),
+        "só executa com Allow auditado"
+    );
+
+    // Auditoria: RequireApproval e depois Allow consumindo a aprovação.
+    let entries = h.audit.entries();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1].approval_id, Some(asked[0].approval_id));
+
+    let events: Vec<String> = h
+        .core
+        .store()
+        .list_events_by_correlation(session.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.event.event_type)
+        .collect();
+    let requested = events
+        .iter()
+        .position(|t| t == types::APPROVAL_REQUESTED)
+        .unwrap();
+    let resolved = events
+        .iter()
+        .position(|t| t == types::APPROVAL_RESOLVED)
+        .unwrap();
+    assert!(requested < resolved);
+}
+
+#[tokio::test]
+async fn a5_denied_or_unanswered_approval_never_executes() {
+    for gate in [
+        ScriptedApprovals::always(ApprovalResponse::Denied),
+        ScriptedApprovals::never(),
+    ] {
+        let h = NativeHarness::new().await;
+        let llm = Arc::new(ScriptedLlm::new("anthropic"));
+        llm.push_turn(write_turn());
+        llm.push_turn(final_turn("Não gravei."));
+        let mut config = NativeConfig::new("m", h.dir.path());
+        config.approval_timeout = Duration::from_millis(50);
+        let engine = h
+            .engine(llm.clone(), h.policy_config(), config)
+            .with_approval_gate(Arc::new(gate));
+        let session = h.core.sessions().create("negar").await.unwrap();
+
+        let outcome = engine.send(session.id, "escreva a.txt").await.unwrap();
+        assert_eq!(outcome.reply, "Não gravei.");
+        assert!(h.tools.executed().is_empty());
+        let tool_msg = llm.requests()[1].messages.last().unwrap().clone();
+        assert!(tool_msg.is_error);
+        assert!(
+            tool_msg.content.contains("negado") || tool_msg.content.contains("expirou"),
+            "{}",
+            tool_msg.content
+        );
+    }
+}
+
+#[tokio::test]
+async fn a5_approval_never_unlocks_a_denied_tool() {
+    let h = NativeHarness::new().await;
+    let llm = Arc::new(ScriptedLlm::new("anthropic"));
+    llm.push_turn(vec![
+        LlmEvent::ToolUse {
+            call_id: "c_bash".to_owned(),
+            name: "Bash".to_owned(),
+            input: json!({ "command": "rm -rf /" }),
+        },
+        LlmEvent::Done {
+            stop_reason: StopReason::ToolUse,
+        },
+    ]);
+    llm.push_turn(final_turn("Bloqueado."));
+    let gate = Arc::new(ScriptedApprovals::always(ApprovalResponse::Approved));
+    let engine = h
+        .engine(llm, h.policy_config(), NativeConfig::new("m", h.dir.path()))
+        .with_approval_gate(gate.clone());
+    let session = h.core.sessions().create("sem regra").await.unwrap();
+
+    engine.send(session.id, "rode").await.unwrap();
+    assert!(
+        gate.requests().is_empty(),
+        "Deny não vira pedido de aprovação"
+    );
+    assert!(h.tools.executed().is_empty());
+}
+
+#[tokio::test]
+async fn a8_next_turn_sees_previous_tool_results_and_system_prompt() {
+    let h = NativeHarness::new().await;
+    h.tools.set_output("Read", ToolOutput::ok("fn main() {}"));
+    let llm = Arc::new(ScriptedLlm::new("anthropic"));
+    llm.push_turn(vec![
+        LlmEvent::TextDelta {
+            text: "Lendo.".to_owned(),
+        },
+        LlmEvent::ToolUse {
+            call_id: "call_1".to_owned(),
+            name: "Read".to_owned(),
+            input: json!({ "file_path": "a.rs" }),
+        },
+        LlmEvent::Done {
+            stop_reason: StopReason::ToolUse,
+        },
+    ]);
+    llm.push_turn(final_turn("Tem um main vazio."));
+    llm.push_turn(final_turn("Sim, vazio."));
+    let mut config = NativeConfig::new("m", h.dir.path());
+    config.system_prompt = Some("Você é o Ultron.".to_owned());
+    let engine = h.engine(llm.clone(), h.policy_config(), config);
+    let session = h.core.sessions().create("historico").await.unwrap();
+
+    engine.send(session.id, "leia a.rs").await.unwrap();
+    engine.send(session.id, "o main está vazio?").await.unwrap();
+
+    let third = &llm.requests()[2].messages;
+    let roles: Vec<LlmRole> = third.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        vec![
+            LlmRole::System,
+            LlmRole::User,
+            LlmRole::Assistant,
+            LlmRole::Tool,
+            LlmRole::Assistant,
+            LlmRole::User,
+        ]
+    );
+    assert_eq!(third[0].content, "Você é o Ultron.");
+    assert_eq!(third[2].tool_calls[0].call_id, "call_1");
+    assert_eq!(third[3].tool_call_id.as_deref(), Some("call_1"));
+    assert_eq!(third[3].content, "fn main() {}");
+    assert_eq!(third[4].content, "Tem um main vazio.");
+}
+
+#[tokio::test]
+async fn a6_llm_error_mid_turn_keeps_what_was_streamed() {
+    let h = NativeHarness::new().await;
+    let llm = Arc::new(ScriptedLlm::new("anthropic"));
+    llm.push_turn(vec![
+        LlmEvent::TextDelta {
+            text: "Começando a resposta".to_owned(),
+        },
+        LlmEvent::Error {
+            error: LlmError::ContextLengthExceeded,
+        },
+    ]);
+    let engine = h.engine(llm, h.policy_config(), NativeConfig::new("m", h.dir.path()));
+    let session = h.core.sessions().create("erro").await.unwrap();
+
+    engine.send(session.id, "pergunta").await.unwrap_err();
+    let messages = h.core.store().list_messages(session.id).await.unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].content.starts_with("Começando a resposta"));
+    assert!(messages[1].content.contains(INTERRUPTED_MARKER));
+    assert!(messages[1].content.contains("contexto"));
+}
+
+#[tokio::test]
+async fn a7_native_turn_has_a_global_timeout() {
+    let h = NativeHarness::new().await;
+    let llm = Arc::new(ScriptedLlm::new("anthropic"));
+    llm.push_turn(write_turn());
+    let mut config = NativeConfig::new("m", h.dir.path());
+    config.turn_timeout = Duration::from_millis(100);
+    // A aprovação nunca chega e o prazo dela é maior que o do turno.
+    let engine = h
+        .engine(llm, h.policy_config(), config)
+        .with_approval_gate(Arc::new(ScriptedApprovals::never()));
+    let session = h.core.sessions().create("timeout").await.unwrap();
+
+    let err = engine.send(session.id, "escreva").await.unwrap_err();
+    assert!(matches!(err, NativeError::TimedOut { .. }), "{err:?}");
+    assert!(h.tools.executed().is_empty());
+    assert_eq!(
+        h.core
+            .sessions()
+            .get(session.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        SessionState::Interrupted
+    );
+    let messages = h.core.store().list_messages(session.id).await.unwrap();
+    assert!(messages[1].content.starts_with("Vou escrever."));
+    assert!(messages[1].content.contains("tempo limite"));
 }
 
 proptest! {
