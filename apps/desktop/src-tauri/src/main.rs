@@ -41,6 +41,16 @@ fn main() {
             if config.project_root.is_none() {
                 config.project_root = default_project_root(app.path().home_dir().ok());
             }
+            // Em desenvolvimento o `ultron-hook` fica no target do workspace.
+            if cfg!(debug_assertions) && config.claude.hook_executable.is_none() {
+                let dev_hook = PathBuf::from(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../../target/debug/ultron-hook"
+                ));
+                if dev_hook.is_file() {
+                    config.claude.hook_executable = Some(dev_hook);
+                }
+            }
             let ultron = tauri::async_runtime::block_on(UltronApp::start(config, &data_dir))?;
             eprintln!("[ultron] dados em {}", data_dir.display());
             for p in ultron.status().providers {

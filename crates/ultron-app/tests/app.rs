@@ -495,3 +495,63 @@ async fn missing_pieces_show_up_in_status_instead_of_crashing() {
     let err = app.send(session.id, "claude-code", "oi").await.unwrap_err();
     assert!(err.to_string().contains("não registrado"), "{err}");
 }
+
+#[tokio::test]
+async fn native_uses_the_real_os_operator_and_launching_needs_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let marker = dir.path().join("abriu");
+    let (base, bodies) = llm_server(vec![
+        sse_tool("c1", "list_processes", json!({})),
+        sse_text("Vi os processos."),
+        sse_tool(
+            "c2",
+            "launch_app",
+            json!({ "app": "touch", "args": [marker.to_string_lossy()] }),
+        ),
+        sse_text("Não abri."),
+    ])
+    .await;
+    let app = UltronApp::start(native_config(&project, base), dir.path().join("dados"))
+        .await
+        .unwrap();
+    let session = app.create_session("sistema").await.unwrap();
+
+    app.send(session.id, NATIVE_ID, "o que está rodando?")
+        .await
+        .unwrap();
+    let result = bodies.lock().unwrap()[1]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(result["role"], "tool");
+    if cfg!(unix) {
+        let pid = std::process::id().to_string();
+        assert!(
+            result["content"].as_str().unwrap().contains(&pid),
+            "a lista real de processos inclui este teste"
+        );
+    }
+
+    // Abrir programa é L2: sem ninguém aprovar (negado), nada roda.
+    let mut events = app.subscribe();
+    let ui = app.clone();
+    tokio::spawn(async move {
+        while let Ok(event) = events.recv().await {
+            if event.event_type == types::APPROVAL_REQUESTED {
+                for p in ui.pending_approvals() {
+                    assert_eq!(p.tool, "launch_app");
+                    ui.resolve_approval(p.id, false);
+                }
+            }
+        }
+    });
+    app.send(session.id, NATIVE_ID, "abra o touch")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!marker.exists(), "launch_app negado não pode executar");
+}
