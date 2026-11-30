@@ -1323,3 +1323,14 @@ button {
     transition: none !important;
   }
 }
+
+/* ───────────── Particle disintegration ───────────── */
+
+.disintegrate-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 100;
+  pointer-events: none;
+}

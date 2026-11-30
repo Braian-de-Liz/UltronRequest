@@ -1,6 +1,7 @@
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { ShieldAlert } from 'lucide-react';
 
+import { disintegrate } from '../effects/disintegrate';
 import type { PendingApproval } from '../types/ultron';
 
 interface ApprovalModalProps {
@@ -23,10 +24,16 @@ export function ApprovalModal({ approval, queued = 1, onApprove, onDeny }: Appro
 
   if (!approval) return null;
 
+  // Negar desfaz o pedido em partículas; a decisão segue na hora.
+  const deny = () => {
+    void disintegrate(modalRef.current, { sweepMs: 750, maxParticles: 16000 });
+    onDeny(approval.id);
+  };
+
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault();
-      onDeny(approval.id);
+      deny();
       return;
     }
     if (e.key !== 'Tab' || !modalRef.current) return;
@@ -99,7 +106,7 @@ export function ApprovalModal({ approval, queued = 1, onApprove, onDeny }: Appro
             type="button"
             className="btn btn--ghost"
             ref={denyRef}
-            onClick={() => onDeny(approval.id)}
+            onClick={deny}
           >
             Negar Execução
           </button>

@@ -17,6 +17,7 @@ import { AgentMonitorPanel } from './components/AgentMonitorPanel';
 import { ApprovalModal } from './components/ApprovalModal';
 import { KnowledgeGraph3D } from './components/KnowledgeGraph3D';
 import { NeuralCoreScene } from './components/NeuralCoreScene';
+import { disintegrate } from './effects/disintegrate';
 import { DEMO_NOTICE } from './services/ultronBridge';
 import { useUltronStore } from './stores/useUltronStore';
 import type { ActiveView, AutonomyProfile, ProviderId } from './types/ultron';
@@ -72,6 +73,12 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [menu]);
+
+  // A conversa atual se desfaz em partículas antes de sumir da lista.
+  const dissolveMessages = () => {
+    const el = messagesRef.current;
+    if (el) void disintegrate(el.querySelectorAll('.msg'), { clipTo: el });
+  };
 
   const toggleMenu = (m: Exclude<Menu, null>) => setMenu((cur) => (cur === m ? null : m));
 
@@ -338,7 +345,10 @@ export function App() {
                 className="ghost-btn"
                 aria-label="Nova conversa"
                 title="Nova conversa"
-                onClick={() => void store.createSession()}
+                onClick={() => {
+                  dissolveMessages();
+                  void store.createSession();
+                }}
               >
                 <Plus size={14} />
               </button>
@@ -348,7 +358,10 @@ export function App() {
                 className="ghost-btn"
                 aria-label="Limpar conversa"
                 title="Limpar conversa"
-                onClick={store.clearActiveMessages}
+                onClick={() => {
+                  dissolveMessages();
+                  store.clearActiveMessages();
+                }}
               >
                 <Trash2 size={14} />
               </button>
