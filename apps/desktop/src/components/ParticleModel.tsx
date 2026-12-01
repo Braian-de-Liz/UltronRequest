@@ -131,6 +131,12 @@ export function ParticleModel({ coreState = 'idle', statusLine, compact = false 
     velUniforms.tTarget = { value: targetTexture };
     velUniforms.uRayOrigin = { value: new THREE.Vector3(0, 0, 100) };
     velUniforms.uRayDir = { value: new THREE.Vector3(0, 0, -1) };
+    // Raio do quadro anterior: o cursor varre a faixa entre os dois, então
+    // um movimento rápido não pula partículas.
+    velUniforms.uPrevOrigin = { value: new THREE.Vector3(0, 0, 100) };
+    velUniforms.uPrevDir = { value: new THREE.Vector3(0, 0, -1) };
+    // Velocidade do cursor no espaço do modelo (unidades por segundo).
+    velUniforms.uCursorVel = { value: new THREE.Vector3() };
     velUniforms.uRadius = { value: 0.45 };
     velUniforms.uStrength = { value: 45 };
     velUniforms.uActive = { value: 0 };
@@ -217,18 +223,28 @@ export function ParticleModel({ coreState = 'idle', statusLine, compact = false 
     };
     handleRef.current.setModel(sampledShape(SHAPES[0].id));
 
+    const ORIGIN = new THREE.Vector3();
+    const ZERO = new THREE.Vector3();
     // ── Cursor ────────────────────────────────────────────────────────
     const ndc = new THREE.Vector2();
     const raycaster = new THREE.Raycaster();
     const localRay = new THREE.Ray();
     const inverse = new THREE.Matrix4();
     let pointerInside = false;
+    let entered = false;
     let active = 0;
+    // Ponto do cursor no plano que passa pelo centro do modelo, para medir
+    // a velocidade do gesto.
+    const cursorPoint = new THREE.Vector3();
+    const lastPoint = new THREE.Vector3();
+    const rawVel = new THREE.Vector3();
+    const MAX_CURSOR_SPEED = 22;
     const tilt = { x: 0, y: 0 };
 
     const onMove = (e: PointerEvent) => {
       const rect = container.getBoundingClientRect();
       ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      if (!pointerInside) entered = true;
       pointerInside = true;
     };
     const onLeave = () => {
@@ -296,9 +312,29 @@ export function ParticleModel({ coreState = 'idle', statusLine, compact = false 
       inverse.copy(points.matrixWorld).invert();
       localRay.copy(raycaster.ray).applyMatrix4(inverse);
       localRay.direction.normalize();
-      active += ((pointerInside ? 1 : 0) - active) * (pointerInside ? 0.25 : 0.06);
+      // Entra na hora; sai devagar, para o rastro não sumir de uma vez.
+      active = pointerInside ? 1 : active * Math.exp(-dt * 4);
+      localRay.closestPointToPoint(ORIGIN, cursorPoint);
+      const cursorVel = velUniforms.uCursorVel.value as THREE.Vector3;
+      if (entered) {
+        // Recém-entrado: sem varredura nem velocidade vindas de onde o
+        // cursor saiu.
+        entered = false;
+        velUniforms.uRayOrigin.value.copy(localRay.origin);
+        velUniforms.uRayDir.value.copy(localRay.direction);
+        lastPoint.copy(cursorPoint);
+        cursorVel.set(0, 0, 0);
+      }
+      velUniforms.uPrevOrigin.value.copy(velUniforms.uRayOrigin.value);
+      velUniforms.uPrevDir.value.copy(velUniforms.uRayDir.value);
       velUniforms.uRayOrigin.value.copy(localRay.origin);
       velUniforms.uRayDir.value.copy(localRay.direction);
+      rawVel.subVectors(cursorPoint, lastPoint).divideScalar(Math.max(dt, 1e-3));
+      rawVel.clampLength(0, MAX_CURSOR_SPEED);
+      lastPoint.copy(cursorPoint);
+      // Suaviza só o bastante para quadros sem evento de mouse não zerarem
+      // a velocidade.
+      cursorVel.lerp(pointerInside ? rawVel : ZERO, 1 - Math.exp(-dt * 25));
       velUniforms.uActive.value = active;
       velUniforms.uDelta.value = dt;
       posVar.material.uniforms.uDelta.value = dt;

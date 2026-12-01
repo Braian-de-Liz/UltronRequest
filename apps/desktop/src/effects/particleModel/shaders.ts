@@ -93,6 +93,9 @@ export const VELOCITY_SHADER = /* glsl */ `
   uniform sampler2D tTarget;
   uniform vec3 uRayOrigin;
   uniform vec3 uRayDir;
+  uniform vec3 uPrevOrigin;
+  uniform vec3 uPrevDir;
+  uniform vec3 uCursorVel;
   uniform float uRadius;
   uniform float uStrength;
   uniform float uActive;
@@ -134,15 +137,23 @@ export const VELOCITY_SHADER = /* glsl */ `
     float stiffness = mix(5.0, 13.0, seed);
     vec3 acc = (goal - pos) * stiffness;
 
-    // Cursor: um raio saindo da câmera. Empurra para longe do raio, com um
-    // leve giro em volta dele e um pouco para o fundo.
-    vec3 toP = pos - uRayOrigin;
-    vec3 away = toP - uRayDir * dot(toP, uRayDir);
+    // Cursor: um raio saindo da câmera, varrendo a faixa entre o raio do
+    // quadro anterior e o atual (movimento rápido não pula partículas).
+    vec3 onNow = uRayOrigin + uRayDir * dot(pos - uRayOrigin, uRayDir);
+    vec3 onPrev = uPrevOrigin + uPrevDir * dot(pos - uPrevOrigin, uPrevDir);
+    vec3 sweep = onNow - onPrev;
+    float h = clamp(dot(pos - onPrev, sweep) / max(dot(sweep, sweep), 1e-8), 0.0, 1.0);
+    vec3 away = pos - (onPrev + sweep * h);
+    away -= uRayDir * dot(away, uRayDir);
     float d = length(away);
-    float influence = 1.0 - smoothstep(0.0, uRadius, d);
+    // Gesto rápido abre um rastro um pouco mais largo.
+    float speed = length(uCursorVel);
+    float radius = uRadius * (1.0 + min(speed * 0.05, 0.7));
+    float influence = 1.0 - smoothstep(0.0, radius, d);
     influence *= influence * uActive;
     vec3 dir = d > 1e-4 ? away / d : vec3(0.0, 1.0, 0.0);
     vec3 swirl = cross(uRayDir, dir);
+    // Empurrão contínuo: cursor parado abre um buraco na nuvem.
     acc += (dir + swirl * 0.4 + uRayDir * 0.3) * influence * uStrength * mix(0.6, 1.4, seed);
 
     // Troca de forma: um sopro para fora e em direções aleatórias, para a
@@ -153,6 +164,20 @@ export const VELOCITY_SHADER = /* glsl */ `
     }
 
     vel += acc * uDelta;
+
+    // Rastro: quem está no caminho do cursor ganha a velocidade do gesto,
+    // arrastado na direção do movimento e jogado para os lados. Quanto mais
+    // rápido o mouse, mais forte; não depende da taxa de quadros.
+    // Só acrescenta o que falta para chegar à velocidade do rastro: nunca
+    // freia a partícula e não acumula se o cursor rodar no mesmo lugar.
+    vec3 wake = uCursorVel * 0.7 + (dir + swirl * 0.5) * speed * 0.6;
+    float wakeLen = length(wake);
+    if (wakeLen > 1e-3) {
+      vec3 wakeDir = wake / wakeLen;
+      float missing = max(wakeLen - dot(vel, wakeDir), 0.0);
+      float grab = influence * (1.0 - exp(-uDelta * 22.0)) * mix(0.7, 1.3, seed);
+      vel += wakeDir * missing * grab;
+    }
     // Um pouco abaixo do amortecimento crítico: volta suave, quase sem quicar.
     vel = goalVel + (vel - goalVel) * exp(-uDelta * 1.8 * sqrt(stiffness));
     gl_FragColor = vec4(vel, 1.0);
