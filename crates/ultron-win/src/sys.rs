@@ -1,0 +1,737 @@
+//! Implementação Windows. Todo `unsafe` do projeto mora aqui.
+//!
+//! Regras seguidas em todo o módulo:
+//! - HWNDs vêm do próprio Windows (`EnumWindows`) ou do agente; um HWND
+//!   inválido não causa comportamento indefinido, só faz a API falhar.
+//! - Buffers passados ao sistema são fatias Rust com o tamanho certo.
+//! - Handles são fechados por [`OwnedHandle`]; strings alocadas pelo COM são
+//!   liberadas com `CoTaskMemFree` logo depois de copiadas.
+//! - Cada operação roda numa thread própria, com DPI por monitor (as
+//!   coordenadas são pixels físicos) e, quando usa COM, o COM inicializado e
+//!   finalizado nela mesma. Nada de COM cruza threads.
+
+use std::ffi::c_void;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, GetProcessId, OpenProcess,
+    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, ExpandCollapseState_Expanded, IUIAutomation, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, TreeScope_Descendants,
+    UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_NamePropertyId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId,
+};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+    SendInput, VIRTUAL_KEY, VK_MENU,
+};
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderItem, SIGDN,
+    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL, SetCursorPos, SetForegroundWindow, ShowWindow,
+    WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
+
+use crate::{ErrorKind, Process, Result, StartApp, Stroke, WinError, Window, best_match};
+
+/// Quanto esperar a busca de um elemento (árvores grandes, como navegadores).
+const FIND_TIMEOUT: Duration = Duration::from_secs(45);
+/// Quanto esperar o `Invoke`: se um diálogo modal abrir, ele só volta quando
+/// o diálogo fechar — o clique já aconteceu.
+const INVOKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn failed(context: &str, e: impl std::fmt::Display) -> WinError {
+    WinError::new(ErrorKind::Failed, format!("{context}: {e}"))
+}
+
+fn hwnd(h: isize) -> HWND {
+    HWND(h as *mut c_void)
+}
+
+// ---------------------------------------------------------------------------
+// Infraestrutura: threads, COM, handles.
+
+/// Roda `work` numa thread nova, com DPI por monitor (e COM, se pedido).
+fn on_thread<T, F>(com: Option<COINIT>, work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    std::thread::spawn(move || {
+        // SAFETY: só muda o modo de DPI desta thread recém-criada.
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let _com = match com {
+            Some(mode) => Some(Com::init(mode)?),
+            None => None,
+        };
+        work()
+    })
+    .join()
+    .unwrap_or_else(|_| Err(WinError::new(ErrorKind::Failed, "a operação nativa falhou")))
+}
+
+/// COM inicializado nesta thread enquanto o valor viver.
+struct Com;
+
+impl Com {
+    fn init(mode: COINIT) -> Result<Self> {
+        // SAFETY: inicializa o COM da thread atual; o par `CoUninitialize`
+        // roda no `Drop`, na mesma thread (o tipo não sai dela).
+        let hr = unsafe { CoInitializeEx(None, mode) };
+        hr.ok().map_err(|e| failed("COM", e))?;
+        Ok(Self)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        // SAFETY: pareado com o `CoInitializeEx` bem-sucedido em `init`.
+        unsafe { CoUninitialize() }
+    }
+}
+
+/// Handle do kernel fechado ao sair de escopo.
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: o handle foi aberto por nós e é fechado uma única vez.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Copia e libera uma string alocada pelo COM.
+fn take_com_string(text: PWSTR) -> String {
+    // SAFETY: `text` veio de uma API que devolve string terminada em zero
+    // alocada com `CoTaskMemAlloc`; é lida uma vez e liberada em seguida.
+    let copy = unsafe { text.to_string() }.unwrap_or_default();
+    // SAFETY: ver acima; ninguém mais usa o ponteiro.
+    unsafe { CoTaskMemFree(Some(text.0 as *const c_void)) };
+    copy
+}
+
+// ---------------------------------------------------------------------------
+// Janelas e processos.
+
+pub fn list_windows() -> Result<Vec<Window>> {
+    on_thread(None, || {
+        let mut handles: Vec<isize> = Vec::new();
+        // SAFETY: o callback só roda durante `EnumWindows` e recebe, via
+        // LPARAM, um ponteiro para `handles`, que vive até o fim da chamada.
+        unsafe {
+            EnumWindows(
+                Some(collect_window),
+                LPARAM(&mut handles as *mut Vec<isize> as isize),
+            )
+        }
+        .map_err(|e| failed("EnumWindows", e))?;
+        Ok(handles.into_iter().filter_map(describe_window).collect())
+    })
+}
+
+unsafe extern "system" fn collect_window(h: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: `lparam` é o `&mut Vec<isize>` passado por `list_windows`,
+    // vivo e sem outro acesso enquanto `EnumWindows` roda.
+    let handles = unsafe { &mut *(lparam.0 as *mut Vec<isize>) };
+    handles.push(h.0 as isize);
+    BOOL::from(true)
+}
+
+/// Só janelas que uma pessoa veria: visíveis, com título, que não são de
+/// ferramenta nem "escondidas" pelo DWM (apps da Store suspensos).
+fn describe_window(raw: isize) -> Option<Window> {
+    let h = hwnd(raw);
+    // SAFETY: consultas só de leitura; HWND inválido apenas devolve falso/0.
+    if !unsafe { IsWindowVisible(h) }.as_bool() {
+        return None;
+    }
+    // SAFETY: idem.
+    let ex_style = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32;
+    if ex_style & WS_EX_TOOLWINDOW.0 != 0 {
+        return None;
+    }
+    let mut cloaked: u32 = 0;
+    // SAFETY: o buffer é um u32 local e o tamanho informado é o dele.
+    let cloak = unsafe {
+        DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    if cloak.is_ok() && cloaked != 0 {
+        return None;
+    }
+    let title = window_title(h);
+    if title.trim().is_empty() {
+        return None;
+    }
+    let pid = window_pid(h);
+    Some(Window {
+        hwnd: raw,
+        pid,
+        process: process_name(pid).unwrap_or_default(),
+        title,
+    })
+}
+
+fn window_title(h: HWND) -> String {
+    // SAFETY: leitura do tamanho do título.
+    let len = unsafe { GetWindowTextLengthW(h) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buffer = vec![0u16; len as usize + 1];
+    // SAFETY: o buffer tem `len + 1` posições e a API recebe esse tamanho.
+    let copied = unsafe { GetWindowTextW(h, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..copied.max(0) as usize]).replace(['\t', '\r', '\n'], " ")
+}
+
+fn window_pid(h: HWND) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: `pid` é um u32 local válido para escrita.
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid
+}
+
+fn open_process(pid: u32) -> Option<OwnedHandle> {
+    // SAFETY: abre só para consulta limitada; o handle vai para o guard.
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .ok()
+        .map(OwnedHandle)
+}
+
+fn process_name(pid: u32) -> Option<String> {
+    let process = open_process(pid)?;
+    let mut buffer = vec![0u16; 1024];
+    let mut size = buffer.len() as u32;
+    // SAFETY: buffer de `size` unidades; a API escreve no máximo isso e
+    // devolve em `size` quantas usou.
+    unsafe {
+        QueryFullProcessImageNameW(
+            process.0,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        )
+    }
+    .ok()?;
+    let path = String::from_utf16_lossy(&buffer[..size as usize]);
+    std::path::Path::new(&path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+}
+
+pub fn list_processes() -> Result<Vec<Process>> {
+    // SAFETY: cria um snapshot dos processos; o handle vai para o guard.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+        .map(OwnedHandle)
+        .map_err(|e| failed("lista de processos", e))?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut processes = Vec::new();
+    // SAFETY: `entry` tem `dwSize` correto e é escrito pela API a cada passo.
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_ok();
+    while more {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        processes.push(Process {
+            pid: entry.th32ProcessID,
+            name: String::from_utf16_lossy(&entry.szExeFile[..end]),
+        });
+        // SAFETY: idem.
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) }.is_ok();
+    }
+    Ok(processes)
+}
+
+// ---------------------------------------------------------------------------
+// Permissões (UIPI).
+
+fn elevated(process: HANDLE) -> bool {
+    let mut token = HANDLE::default();
+    // SAFETY: `token` é uma variável local; se abrir, vai para o guard.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.is_err() {
+        // Sem acesso ao token: processo protegido ou de outro nível.
+        return true;
+    }
+    let token = OwnedHandle(token);
+    let mut info = TOKEN_ELEVATION::default();
+    let mut returned = 0u32;
+    // SAFETY: buffer é um TOKEN_ELEVATION local com o tamanho informado.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some(&mut info as *mut TOKEN_ELEVATION as *mut c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    }
+    .is_ok();
+    ok && info.TokenIsElevated != 0
+}
+
+/// O Windows (UIPI) descarta teclas e cliques de um programa comum para um
+/// programa elevado. Melhor dizer isso do que "clicar" sem efeito.
+fn ensure_reachable(h: HWND) -> Result<()> {
+    // SAFETY: pseudo-handle do próprio processo; não precisa fechar.
+    if elevated(unsafe { GetCurrentProcess() }) {
+        return Ok(());
+    }
+    let blocked = match open_process(window_pid(h)) {
+        Some(process) => elevated(process.0),
+        None => true,
+    };
+    if blocked {
+        return Err(WinError::new(
+            ErrorKind::Blocked,
+            "a janela é de um programa rodando como administrador (ou protegido); o Windows \
+             não deixa um programa comum controlá-la. Abra o Ultron como administrador ou o \
+             outro programa sem elevação.",
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_window(h: HWND) -> Result<()> {
+    // SAFETY: consulta só de leitura.
+    if unsafe { IsWindow(Some(h)) }.as_bool() {
+        Ok(())
+    } else {
+        Err(WinError::new(
+            ErrorKind::NotFound,
+            "a janela não existe mais",
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Entrada simulada.
+
+fn key(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn send(inputs: &[INPUT]) -> Result<()> {
+    // SAFETY: fatia de INPUTs inicializados; o tamanho de cada um é o da struct.
+    let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        return Err(WinError::new(
+            ErrorKind::Blocked,
+            "o Windows recusou a entrada simulada (tela bloqueada ou janela de administrador?)",
+        ));
+    }
+    Ok(())
+}
+
+fn foreground() -> HWND {
+    // SAFETY: consulta só de leitura.
+    unsafe { GetForegroundWindow() }
+}
+
+fn bring_to_front(h: HWND) -> Result<()> {
+    ensure_window(h)?;
+    // SAFETY: consulta só de leitura.
+    if unsafe { IsIconic(h) }.as_bool() {
+        // SAFETY: restaura uma janela existente.
+        let _ = unsafe { ShowWindow(h, SW_RESTORE) };
+    }
+    if foreground() == h {
+        return Ok(());
+    }
+    // O Windows só deixa trocar a janela da frente quem gerou a última
+    // entrada: um Alt sintético resolve na maioria dos casos.
+    let _ = send(&[
+        key(VK_MENU.0, 0, KEYBD_EVENT_FLAGS(0)),
+        key(VK_MENU.0, 0, KEYEVENTF_KEYUP),
+    ]);
+    // SAFETY: pede o foco para uma janela existente.
+    let _ = unsafe { SetForegroundWindow(h) };
+    if foreground() != h {
+        // Plano B: compartilhar a fila de entrada com a janela da frente.
+        let other = {
+            // SAFETY: consulta da thread dona da janela da frente.
+            unsafe { GetWindowThreadProcessId(foreground(), None) }
+        };
+        // SAFETY: id da thread atual.
+        let me = unsafe { GetCurrentThreadId() };
+        // Liga e desliga a fila de entrada entre as duas threads, sempre em
+        // par, e pede o foco no meio.
+        // SAFETY: ids de thread válidos, obtidos acima.
+        let _ = unsafe { AttachThreadInput(me, other, true) };
+        // SAFETY: janela existente.
+        let _ = unsafe { BringWindowToTop(h) };
+        // SAFETY: janela existente.
+        let _ = unsafe { SetForegroundWindow(h) };
+        // SAFETY: desfaz a ligação feita acima.
+        let _ = unsafe { AttachThreadInput(me, other, false) };
+    }
+    for _ in 0..20 {
+        if foreground() == h {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Err(WinError::new(
+        ErrorKind::Blocked,
+        "o Windows não deixou trazer a janela para a frente",
+    ))
+}
+
+pub fn focus(raw: isize) -> Result<()> {
+    on_thread(None, move || bring_to_front(hwnd(raw)))
+}
+
+fn click_screen(h: HWND, x: i32, y: i32) -> Result<()> {
+    ensure_reachable(h)?;
+    bring_to_front(h)?;
+    // SAFETY: move o cursor para uma coordenada de tela.
+    unsafe { SetCursorPos(x, y) }.map_err(|e| failed("mover o mouse", e))?;
+    std::thread::sleep(Duration::from_millis(30));
+    send(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)])
+}
+
+pub fn click_point(raw: isize, x: i32, y: i32) -> Result<()> {
+    on_thread(None, move || {
+        let h = hwnd(raw);
+        ensure_window(h)?;
+        let mut point = POINT { x, y };
+        // SAFETY: `point` é local e válido para leitura e escrita.
+        if !unsafe { ClientToScreen(h, &mut point) }.as_bool() {
+            return Err(failed("converter coordenada", "ClientToScreen"));
+        }
+        click_screen(h, point.x, point.y)
+    })
+}
+
+pub fn type_text(raw: isize, text: &str) -> Result<()> {
+    let plan = crate::typing_plan(text);
+    on_thread(None, move || {
+        let h = hwnd(raw);
+        ensure_window(h)?;
+        ensure_reachable(h)?;
+        bring_to_front(h)?;
+        std::thread::sleep(Duration::from_millis(80));
+        let inputs: Vec<INPUT> = plan
+            .iter()
+            .flat_map(|stroke| match *stroke {
+                Stroke::Key(vk) => [
+                    key(vk, 0, KEYBD_EVENT_FLAGS(0)),
+                    key(vk, 0, KEYEVENTF_KEYUP),
+                ],
+                Stroke::Unit(unit) => [
+                    key(0, unit, KEYEVENTF_UNICODE),
+                    key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                ],
+            })
+            .collect();
+        // Em blocos, para o programa acompanhar.
+        for chunk in inputs.chunks(64) {
+            send(chunk)?;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    })
+}
+
+// ---------------------------------------------------------------------------
+// UI Automation.
+
+enum Progress {
+    /// Elemento achado; a ação vai ser executada (pode bloquear).
+    Acting(String),
+    Done(Result<String>),
+}
+
+pub fn click_element(raw: isize, name: &str) -> Result<String> {
+    let name = name.to_owned();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: só muda o modo de DPI desta thread.
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let result =
+            Com::init(COINIT_MULTITHREADED).and_then(|_com| automate_click(hwnd(raw), &name, &tx));
+        let _ = tx.send(Progress::Done(result));
+    });
+    let lost = || WinError::new(ErrorKind::Failed, "a UI Automation parou de responder");
+    match rx.recv_timeout(FIND_TIMEOUT) {
+        Ok(Progress::Done(result)) => result,
+        Ok(Progress::Acting(clicked)) => match rx.recv_timeout(INVOKE_TIMEOUT) {
+            Ok(Progress::Done(result)) => result,
+            // A ação está presa num diálogo modal que ela mesma abriu.
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(clicked),
+            _ => Err(lost()),
+        },
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(WinError::new(
+            ErrorKind::Failed,
+            "a busca do elemento demorou demais",
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(lost()),
+    }
+}
+
+fn element_name(element: &IUIAutomationElement) -> String {
+    // SAFETY: leitura de propriedade de um elemento COM válido.
+    unsafe { element.CurrentName() }
+        .map(|n| n.to_string())
+        .unwrap_or_default()
+}
+
+fn find_element(
+    uia: &IUIAutomation,
+    window: &IUIAutomationElement,
+    name: &str,
+) -> Result<Option<IUIAutomationElement>> {
+    let not_found = |e| failed("UI Automation", e);
+    // Primeiro a busca exata, que a própria UI Automation faz rápido.
+    let value = VARIANT::from(name);
+    // SAFETY: chamadas COM com objetos válidos desta thread.
+    let exact =
+        unsafe { uia.CreatePropertyCondition(UIA_NamePropertyId, &value) }.map_err(not_found)?;
+    // SAFETY: idem.
+    if let Ok(found) = unsafe { window.FindFirst(TreeScope_Descendants, &exact) } {
+        return Ok(Some(found));
+    }
+    // Depois, sem diferenciar maiúsculas ou por parte do nome.
+    // SAFETY: idem.
+    let any = unsafe { uia.CreateTrueCondition() }.map_err(not_found)?;
+    // SAFETY: idem.
+    let all = unsafe { window.FindAll(TreeScope_Descendants, &any) }.map_err(not_found)?;
+    // SAFETY: idem.
+    let count = unsafe { all.Length() }.unwrap_or(0);
+    let mut elements = Vec::new();
+    let mut candidates = Vec::new();
+    for index in 0..count {
+        // SAFETY: índice dentro de `Length`.
+        let Ok(element) = (unsafe { all.GetElement(index) }) else {
+            continue;
+        };
+        let text = element_name(&element);
+        if text.is_empty() {
+            continue;
+        }
+        // SAFETY: leitura de propriedade.
+        let offscreen = unsafe { element.CurrentIsOffscreen() }
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
+        candidates.push((text, offscreen));
+        elements.push(element);
+    }
+    let pick = best_match(candidates.iter().map(|(n, o)| (n.as_str(), *o)), name);
+    Ok(pick.map(|i| elements.swap_remove(i)))
+}
+
+/// Padrão de controle do elemento, se ele suportar.
+fn pattern<T: Interface>(
+    element: &IUIAutomationElement,
+    id: windows::Win32::UI::Accessibility::UIA_PATTERN_ID,
+) -> Option<T> {
+    // SAFETY: elemento COM válido desta thread; sem suporte ao padrão a
+    // chamada devolve erro em vez de um ponteiro inválido.
+    unsafe { element.GetCurrentPatternAs::<T>(id) }.ok()
+}
+
+fn automate_click(h: HWND, name: &str, progress: &mpsc::Sender<Progress>) -> Result<String> {
+    ensure_window(h)?;
+    ensure_reachable(h)?;
+    // SAFETY: cria o cliente da UI Automation nesta thread com COM ativo.
+    let uia: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| failed("UI Automation", e))?;
+    // SAFETY: HWND conferido acima; a UI Automation valida de novo.
+    let window = unsafe { uia.ElementFromHandle(h) }.map_err(|e| failed("UI Automation", e))?;
+    let element = find_element(&uia, &window, name)?.ok_or_else(|| {
+        WinError::new(
+            ErrorKind::NotFound,
+            format!("elemento '{name}' não encontrado na janela"),
+        )
+    })?;
+    let clicked = element_name(&element);
+    let acting = || {
+        let _ = progress.send(Progress::Acting(clicked.clone()));
+    };
+    let act =
+        |r: windows::core::Result<()>| r.map(|()| clicked.clone()).map_err(|e| failed("ação", e));
+
+    if let Some(p) = pattern::<IUIAutomationInvokePattern>(&element, UIA_InvokePatternId) {
+        acting();
+        // SAFETY: padrão válido desta thread.
+        return act(unsafe { p.Invoke() });
+    }
+    if let Some(p) = pattern::<IUIAutomationTogglePattern>(&element, UIA_TogglePatternId) {
+        acting();
+        // SAFETY: padrão válido desta thread.
+        return act(unsafe { p.Toggle() });
+    }
+    if let Some(p) =
+        pattern::<IUIAutomationSelectionItemPattern>(&element, UIA_SelectionItemPatternId)
+    {
+        acting();
+        // SAFETY: padrão válido desta thread.
+        return act(unsafe { p.Select() });
+    }
+    if let Some(p) =
+        pattern::<IUIAutomationExpandCollapsePattern>(&element, UIA_ExpandCollapsePatternId)
+    {
+        acting();
+        // SAFETY: padrão válido desta thread.
+        let expanded = unsafe { p.CurrentExpandCollapseState() }
+            .is_ok_and(|s| s == ExpandCollapseState_Expanded);
+        return act(if expanded {
+            // SAFETY: padrão válido desta thread.
+            unsafe { p.Collapse() }
+        } else {
+            // SAFETY: padrão válido desta thread.
+            unsafe { p.Expand() }
+        });
+    }
+    // Sem padrão de ação (links, itens de lista...): clica no centro.
+    // SAFETY: leitura de propriedade.
+    let rect = unsafe { element.CurrentBoundingRectangle() }
+        .map_err(|e| failed("posição do elemento", e))?;
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return Err(WinError::new(
+            ErrorKind::Failed,
+            format!("elemento '{clicked}' não é clicável nem visível"),
+        ));
+    }
+    click_screen(
+        h,
+        rect.left + (rect.right - rect.left) / 2,
+        rect.top + (rect.bottom - rect.top) / 2,
+    )?;
+    Ok(clicked)
+}
+
+// ---------------------------------------------------------------------------
+// Shell: abrir programas e listar os apps do menu Iniciar.
+
+pub fn shell_open(target: &str, parameters: &str) -> Result<Option<u32>> {
+    let target = HSTRING::from(target);
+    let parameters = HSTRING::from(parameters);
+    on_thread(Some(COINIT_APARTMENTTHREADED), move || {
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
+            lpVerb: w!("open"),
+            lpFile: PCWSTR(target.as_ptr()),
+            lpParameters: if parameters.is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(parameters.as_ptr())
+            },
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        // SAFETY: `info` tem `cbSize` correto e as strings (`target`,
+        // `parameters`) vivem até o fim desta closure.
+        unsafe { ShellExecuteExW(&mut info) }.map_err(|e| {
+            WinError::new(
+                ErrorKind::NotFound,
+                format!("o Windows não conseguiu abrir '{target}': {e}"),
+            )
+        })?;
+        if info.hProcess.is_invalid() {
+            return Ok(None);
+        }
+        let process = OwnedHandle(info.hProcess);
+        // SAFETY: handle de processo devolvido pelo ShellExecuteEx.
+        let pid = unsafe { GetProcessId(process.0) };
+        Ok((pid != 0).then_some(pid))
+    })
+}
+
+pub fn start_menu_apps() -> Result<Vec<StartApp>> {
+    on_thread(Some(COINIT_APARTMENTTHREADED), || {
+        let shell = |e| failed("menu Iniciar", e);
+        // SAFETY: pasta virtual dos apps instalados, com COM ativo na thread.
+        let folder: IShellItem =
+            unsafe { SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) }
+                .map_err(shell)?;
+        // SAFETY: enumerador dos itens da pasta acima.
+        let items: IEnumShellItems =
+            unsafe { folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems) }.map_err(shell)?;
+        let mut apps = Vec::new();
+        loop {
+            let mut batch: [Option<IShellItem>; 1] = [None];
+            let mut fetched = 0u32;
+            // SAFETY: buffer de 1 item e contador locais.
+            if unsafe { items.Next(&mut batch, Some(&mut fetched)) }.is_err() || fetched == 0 {
+                break;
+            }
+            let Some(item) = batch[0].take() else { break };
+            let text = |kind: SIGDN| {
+                // SAFETY: a string devolvida é liberada por `take_com_string`.
+                unsafe { item.GetDisplayName(kind) }
+                    .map(take_com_string)
+                    .unwrap_or_default()
+            };
+            let (name, id) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_PARENTRELATIVEPARSING));
+            if !name.is_empty() && !id.is_empty() {
+                apps.push(StartApp { name, id });
+            }
+        }
+        Ok(apps)
+    })
+}

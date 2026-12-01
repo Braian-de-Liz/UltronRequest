@@ -4043,6 +4043,7 @@ dependencies = [
  "thiserror 2.0.21",
  "ultron-memory",
  "ultron-security",
+ "ultron-win",
  "uuid",
 ]
 
@@ -4152,6 +4153,13 @@ dependencies = [
  "thiserror 2.0.21",
  "ultron-security",
  "uuid",
+]
+
+[[package]]
+name = "ultron-win"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

@@ -1,0 +1,42 @@
+//! Fora do Windows: toda operação devolve `Unsupported`.
+
+use crate::{ErrorKind, Process, Result, StartApp, WinError, Window};
+
+fn unsupported<T>() -> Result<T> {
+    Err(WinError::new(
+        ErrorKind::Unsupported,
+        "disponível só no Windows",
+    ))
+}
+
+pub fn list_windows() -> Result<Vec<Window>> {
+    unsupported()
+}
+
+pub fn list_processes() -> Result<Vec<Process>> {
+    unsupported()
+}
+
+pub fn focus(_hwnd: isize) -> Result<()> {
+    unsupported()
+}
+
+pub fn click_point(_hwnd: isize, _x: i32, _y: i32) -> Result<()> {
+    unsupported()
+}
+
+pub fn type_text(_hwnd: isize, _text: &str) -> Result<()> {
+    unsupported()
+}
+
+pub fn click_element(_hwnd: isize, _name: &str) -> Result<String> {
+    unsupported()
+}
+
+pub fn shell_open(_target: &str, _parameters: &str) -> Result<Option<u32>> {
+    unsupported()
+}
+
+pub fn start_menu_apps() -> Result<Vec<StartApp>> {
+    unsupported()
+}

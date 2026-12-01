@@ -22,6 +22,7 @@ ultron-security = { path = "crates/ultron-security" }
 ultron-storage = { path = "crates/ultron-storage" }
 ultron-testkit = { path = "crates/ultron-testkit" }
 ultron-voice = { path = "crates/ultron-voice" }
+ultron-win = { path = "crates/ultron-win" }
 
 # Runtime
 async-trait = "0.1"
