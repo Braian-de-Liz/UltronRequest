@@ -19,7 +19,8 @@ use ultron_providers::{
     ToolUseCall,
 };
 use ultron_security::{
-    AuditSink, PolicyDecision, PolicyEngine, PolicyRequest, ToolCall, redact_json,
+    AuditSink, PathError, PolicyDecision, PolicyEngine, PolicyRequest, RequestError, ScopeHandle,
+    ToolCall, redact_json,
 };
 use ultron_storage::MessageRecord;
 use uuid::Uuid;
@@ -49,6 +50,9 @@ pub struct NativeConfig {
     pub turn_timeout: Duration,
     /// Quanto tempo o turno espera pela decisão humana antes de desistir.
     pub approval_timeout: Duration,
+    /// Pastas em que as ferramentas podem mexer em arquivos (vale na hora
+    /// quando muda). `None`: só `root`.
+    pub scope: Option<ScopeHandle>,
 }
 
 impl NativeConfig {
@@ -64,6 +68,7 @@ impl NativeConfig {
             system_prompt: None,
             turn_timeout: Duration::from_secs(15 * 60),
             approval_timeout: Duration::from_secs(5 * 60),
+            scope: None,
         }
     }
 }
@@ -467,17 +472,36 @@ impl<A: AuditSink> NativeEngine<A> {
         seen_calls: &mut HashSet<(String, String)>,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<ToolOutput, NativeError> {
-        let parsed = PolicyRequest::parse(ToolCall {
-            session_id,
-            provider_id: self.llm.id().to_owned(),
-            project: self.config.project.clone(),
-            tool: call.name.clone(),
-            input: call.input.clone(),
-            root: self.config.root.clone(),
-        });
+        let scope = self
+            .config
+            .scope
+            .as_ref()
+            .map(ScopeHandle::get)
+            .unwrap_or_default();
+        let parsed = PolicyRequest::parse_in(
+            ToolCall {
+                session_id,
+                provider_id: self.llm.id().to_owned(),
+                project: self.config.project.clone(),
+                tool: call.name.clone(),
+                input: call.input.clone(),
+                root: self.config.root.clone(),
+            },
+            &scope,
+        );
 
         let request = match parsed {
             Ok(req) => req,
+            Err(RequestError::Path(PathError::Blocked)) => {
+                return Ok(ToolOutput::err(
+                    "caminho recusado: pasta protegida (segredos ou dados do Ultron)",
+                ));
+            }
+            Err(RequestError::Path(e)) => {
+                return Ok(ToolOutput::err(format!(
+                    "caminho recusado: {e}; só as pastas liberadas nas Configurações"
+                )));
+            }
             Err(_) => return Ok(ToolOutput::err("entrada malformada")),
         };
 

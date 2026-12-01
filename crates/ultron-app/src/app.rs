@@ -20,7 +20,7 @@ use ultron_providers::{
     HttpLlmProvider,
 };
 use ultron_security::{
-    AutonomyProfile, JsonlAudit, PolicyConfig, PolicyEngine, RiskLevel, ToolRule,
+    AutonomyProfile, JsonlAudit, PolicyConfig, PolicyEngine, RiskLevel, ScopeHandle, ToolRule,
 };
 use uuid::Uuid;
 
@@ -29,7 +29,7 @@ use crate::approval_server::{ApprovalServer, start_approval_server};
 use crate::approvals::UiApprovalGate;
 use crate::config::{AppConfig, NativeApi};
 use crate::dto::{
-    AppStatus, ApprovalDto, AuditDto, GraphDto, GraphEdgeDto, GraphNodeDto, MessageDto,
+    AppStatus, ApprovalDto, AuditDto, FoldersDto, GraphDto, GraphEdgeDto, GraphNodeDto, MessageDto,
     ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent, VaultStatus, VoiceStatus,
 };
 use crate::memory::{McpHandle, SharedVault, VaultContext, open_vault, start_mcp, write_private};
@@ -78,6 +78,10 @@ struct Inner {
     config: AppConfig,
     data_dir: PathBuf,
     root: PathBuf,
+    /// Pastas liberadas, compartilhadas com o Nativo, os agentes ACP e (pelo
+    /// arquivo `SCOPE_FILE`) o hook do Claude Code.
+    scope: ScopeHandle,
+    extra_folders: Mutex<Vec<PathBuf>>,
     providers: Vec<ProviderDto>,
     native: Option<Arc<NativeEngine<NativeAudit>>>,
     native_cancels: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
@@ -172,16 +176,28 @@ impl UltronApp {
     pub async fn start(config: AppConfig, data_dir: impl Into<PathBuf>) -> Result<Self, AppError> {
         let data_dir: PathBuf = data_dir.into();
         std::fs::create_dir_all(&data_dir)?;
-        let root = match &config.project_root {
-            Some(root) => root.clone(),
-            None => std::env::current_dir()?,
+        // Pasta de trabalho: a configurada, senão a pessoal. Não depende de
+        // onde o app foi aberto (pelo menu Iniciar seria a pasta do programa).
+        let home = crate::scope::home_dir();
+        let root = match (&config.project_root, &home) {
+            (Some(root), _) => root.clone(),
+            (None, Some(home)) => home.clone(),
+            (None, None) => std::env::current_dir()?,
         };
         let root = std::fs::canonicalize(&root).map_err(|e| {
             AppError::Invalid(format!(
-                "pasta do projeto inválida ({}): {e}",
+                "pasta de trabalho inválida ({}): {e}",
                 root.display()
             ))
         })?;
+        let scope = ScopeHandle::new(crate::scope::build_scope(
+            home.as_deref(),
+            &root,
+            &config.extra_folders,
+            &data_dir,
+        ));
+        let scope_path = data_dir.join(crate::scope::SCOPE_FILE);
+        crate::scope::write_scope_file(&scope_path, &scope.get())?;
 
         let mut core_config = CoreConfig::new(&data_dir);
         core_config.turn_timeout =
@@ -302,6 +318,7 @@ impl UltronApp {
                                             "--policy", policy_path.to_string_lossy(),
                                             "--audit", data_dir.join(POLICY_AUDIT_FILE).to_string_lossy(),
                                             "--root", root.to_string_lossy(),
+                                            "--scope", scope_path.to_string_lossy(),
                                             "--project", config.project_name,
                                             "--provider", CLAUDE_CODE_ID,
                                         ],
@@ -417,15 +434,18 @@ impl UltronApp {
             let (available, detail) = match found {
                 None => (false, format!("`{default_bin}` não encontrado no PATH")),
                 Some(_) => {
-                    let policy = Arc::new(AcpPolicy::new(
-                        core.clone(),
-                        approvals.clone(),
-                        config.profile,
-                        JsonlAudit::open(&data_dir.join(POLICY_AUDIT_FILE))?,
-                        config.project_name.clone(),
-                        root.clone(),
-                        std::time::Duration::from_secs(APPROVAL_WAIT_SECS),
-                    ));
+                    let policy = Arc::new(
+                        AcpPolicy::new(
+                            core.clone(),
+                            approvals.clone(),
+                            config.profile,
+                            JsonlAudit::open(&data_dir.join(POLICY_AUDIT_FILE))?,
+                            config.project_name.clone(),
+                            root.clone(),
+                            std::time::Duration::from_secs(APPROVAL_WAIT_SECS),
+                        )
+                        .with_scope(scope.clone()),
+                    );
                     let provider = Arc::new(AcpProvider::new(
                         acp.with_permission_handler(policy.clone()),
                     ));
@@ -505,6 +525,7 @@ impl UltronApp {
                 Err(err) => err,
                 Ok(llm) => {
                     let mut tools = AppTools::new(&root)
+                        .with_scope(scope.clone())
                         .with_os(os.clone())
                         .with_cli_harnesses(cli_harnesses.clone());
                     if let Some(vault) = &vault {
@@ -522,6 +543,7 @@ impl UltronApp {
                     native_config.project = config.project_name.clone();
                     native_config.system_prompt = Some(String::from(PERSONA));
                     native_config.max_tokens = settings.max_tokens;
+                    native_config.scope = Some(scope.clone());
                     let mut engine = NativeEngine::new(
                         core.clone(),
                         Arc::new(llm),
@@ -593,6 +615,8 @@ impl UltronApp {
             inner: Arc::new(Inner {
                 core,
                 profile: Mutex::new(config.profile),
+                extra_folders: Mutex::new(config.extra_folders.clone()),
+                scope,
                 config,
                 data_dir,
                 root,
@@ -622,6 +646,7 @@ impl UltronApp {
         AppStatus {
             project: i.config.project_name.clone(),
             project_root: i.root.to_string_lossy().into_owned(),
+            folders: self.folders(),
             data_dir: i.data_dir.to_string_lossy().into_owned(),
             profile: profile_str(self.profile()).to_owned(),
             providers: i.providers.clone(),
@@ -652,6 +677,81 @@ impl UltronApp {
     }
 
     /// Troca o perfil de autonomia do Nativo e do hook do Claude Code.
+    /// Pastas liberadas para arquivos.
+    pub fn folders(&self) -> FoldersDto {
+        let i = &self.inner;
+        let scope = i.scope.get();
+        let show = |p: &PathBuf| p.to_string_lossy().into_owned();
+        FoldersDto {
+            roots: scope.roots.iter().map(show).collect(),
+            extra: i
+                .extra_folders
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                // Mesma forma das raízes, para a interface casar as duas.
+                .map(|p| {
+                    std::fs::canonicalize(p)
+                        .map(|real| ultron_security::strip_verbatim(&real))
+                        .unwrap_or_else(|_| p.clone())
+                })
+                .map(|p| show(&p))
+                .collect(),
+            protected: scope.blocked.len(),
+        }
+    }
+
+    /// Libera mais uma pasta (vale na hora e fica no `config.json`).
+    pub fn add_folder(&self, raw: &str) -> Result<(), AppError> {
+        let i = &self.inner;
+        let scope = i.scope.get();
+        let real = crate::scope::validate_extra(Path::new(raw.trim()), &scope)
+            .map_err(AppError::Invalid)?;
+        if scope.check(&real).is_ok() {
+            return Err(AppError::Invalid(format!(
+                "'{}' já está liberada",
+                real.display()
+            )));
+        }
+        let mut extras = i.extra_folders.lock().unwrap_or_else(|e| e.into_inner());
+        extras.push(real);
+        self.apply_folders(&extras)
+    }
+
+    /// Tira uma pasta extra (a pessoal não sai).
+    pub fn remove_folder(&self, raw: &str) -> Result<(), AppError> {
+        let i = &self.inner;
+        let target = PathBuf::from(raw.trim());
+        let real = std::fs::canonicalize(&target)
+            .map(|p| ultron_security::strip_verbatim(&p))
+            .unwrap_or_else(|_| target.clone());
+        let mut extras = i.extra_folders.lock().unwrap_or_else(|e| e.into_inner());
+        let before = extras.len();
+        extras.retain(|p| *p != target && *p != real);
+        if extras.len() == before {
+            return Err(AppError::Invalid(format!(
+                "'{}' não é uma pasta extra",
+                target.display()
+            )));
+        }
+        self.apply_folders(&extras)
+    }
+
+    fn apply_folders(&self, extras: &[PathBuf]) -> Result<(), AppError> {
+        let i = &self.inner;
+        AppConfig::save_extra_folders(&i.data_dir, extras)
+            .map_err(|e| AppError::Invalid(e.to_string()))?;
+        let scope = crate::scope::build_scope(
+            crate::scope::home_dir().as_deref(),
+            &i.root,
+            extras,
+            &i.data_dir,
+        );
+        crate::scope::write_scope_file(&i.data_dir.join(crate::scope::SCOPE_FILE), &scope)?;
+        i.scope.set(scope);
+        Ok(())
+    }
+
     pub fn set_profile(&self, profile: AutonomyProfile) -> Result<(), AppError> {
         let i = &self.inner;
         if let Some(native) = &i.native {

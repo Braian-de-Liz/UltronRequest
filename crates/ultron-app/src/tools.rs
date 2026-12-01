@@ -17,7 +17,7 @@ use ultron_core::{ToolExecution, ToolOutput, ToolRuntime};
 use ultron_desktop::{OsOperator, Screenshot, find_window, parse_point};
 use ultron_memory::VaultIndex;
 use ultron_providers::{LlmImage, ToolDefinition};
-use ultron_security::{RiskLevel, ToolRule, normalize_under};
+use ultron_security::{RiskLevel, ScopeHandle, ToolRule, normalize_in};
 
 use crate::cli_anything::{self, Harness};
 
@@ -101,6 +101,8 @@ pub struct AppTools {
     /// Escala da última captura de cada janela (id → pixels reais por pixel
     /// da imagem), para `click_element` aceitar coordenadas da imagem.
     captures: Arc<Mutex<HashMap<String, f64>>>,
+    /// Pastas liberadas (vazio: só `root`).
+    scope: ScopeHandle,
 }
 
 impl std::fmt::Debug for AppTools {
@@ -123,6 +125,7 @@ impl AppTools {
             project: None,
             cli: Arc::new(Vec::new()),
             captures: Arc::new(Mutex::new(HashMap::new())),
+            scope: ScopeHandle::default(),
         }
     }
 
@@ -197,6 +200,13 @@ impl AppTools {
         self
     }
 
+    /// Pastas em que as ferramentas de arquivo podem mexer (além de `root`,
+    /// que é só o ponto de partida dos caminhos relativos).
+    pub fn with_scope(mut self, scope: ScopeHandle) -> Self {
+        self.scope = scope;
+        self
+    }
+
     pub fn with_os(mut self, os: Arc<dyn OsOperator>) -> Self {
         self.os = Some(os);
         self
@@ -204,7 +214,7 @@ impl AppTools {
 
     fn resolve(&self, raw: &str) -> Result<PathBuf, String> {
         let root = std::fs::canonicalize(&self.root).map_err(|e| format!("raiz inválida: {e}"))?;
-        normalize_under(&root, raw).map_err(|e| format!("caminho recusado: {e}"))
+        normalize_in(&root, &self.scope.get(), raw).map_err(|e| format!("caminho recusado: {e}"))
     }
 
     fn rel(&self, path: &Path) -> String {

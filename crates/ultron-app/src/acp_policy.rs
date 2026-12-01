@@ -17,7 +17,7 @@ use ultron_core::{ApprovalRequest, ApprovalResponse, UltronCore};
 use ultron_providers::{AcpPermissionDecision, AcpPermissionHandler, AcpPermissionRequest};
 use ultron_security::{
     AuditSink, AutonomyProfile, PolicyConfig, PolicyDecision, PolicyEngine, PolicyRequest,
-    RiskLevel, ToolCall, ToolRule, redact_json,
+    RiskLevel, ScopeHandle, ToolCall, ToolRule, redact_json,
 };
 
 use crate::approval_server::ask_human;
@@ -77,6 +77,7 @@ pub struct AcpPolicy<A: AuditSink + Send + 'static> {
     engine: Mutex<PolicyEngine<A>>,
     project: String,
     root: PathBuf,
+    scope: ScopeHandle,
     wait: Duration,
 }
 
@@ -110,8 +111,15 @@ impl<A: AuditSink + Send + 'static> AcpPolicy<A> {
             )),
             project: project.into(),
             root: root.into(),
+            scope: ScopeHandle::default(),
             wait,
         }
+    }
+
+    /// Pastas liberadas para os caminhos que o agente usa (vazio: só `root`).
+    pub fn with_scope(mut self, scope: ScopeHandle) -> Self {
+        self.scope = scope;
+        self
     }
 
     /// Troca o perfil de autonomia (vale para os próximos pedidos).
@@ -148,17 +156,22 @@ impl<A: AuditSink + Send + 'static> AcpPermissionHandler for AcpPolicy<A> {
         };
         let tool = acp_tool(&request.kind);
         // A entrada vai num objeto (o ACP permite qualquer valor); caminhos
-        // dentro dela continuam sendo conferidos contra a pasta do projeto.
+        // dentro dela continuam sendo conferidos contra as pastas liberadas.
         let input = json!({ "title": request.title, "input": request.input });
-        let Ok(parsed) = PolicyRequest::parse(ToolCall {
-            session_id,
-            provider_id: request.provider_id.clone(),
-            project: self.project.clone(),
-            tool: tool.clone(),
-            input: input.clone(),
-            root: self.root.clone(),
-        }) else {
-            return deny("entrada recusada (caminho fora do projeto ou inválida)");
+        let Ok(parsed) = PolicyRequest::parse_in(
+            ToolCall {
+                session_id,
+                provider_id: request.provider_id.clone(),
+                project: self.project.clone(),
+                tool: tool.clone(),
+                input: input.clone(),
+                root: self.root.clone(),
+            },
+            &self.scope.get(),
+        ) else {
+            return deny(
+                "entrada recusada (caminho fora das pastas liberadas, pasta protegida ou inválida)",
+            );
         };
 
         let reason = match self.decide(&parsed) {

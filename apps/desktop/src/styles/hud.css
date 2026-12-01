@@ -357,6 +357,87 @@ button {
   white-space: nowrap;
 }
 
+.folders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.folders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.folders-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.folders-item .mono {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folders-remove {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.folders-remove:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.folders-add {
+  display: flex;
+  gap: 6px;
+}
+
+.folders-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.folders-input:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+
+.folders-add .btn {
+  height: 32px;
+  padding: 0 12px;
+}
+
+.folders-add .btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .toggle {
   display: flex;
   align-items: center;

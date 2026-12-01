@@ -17,7 +17,8 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ultron_security::{
-    JsonlAudit, PolicyConfig, PolicyDecision, PolicyEngine, PolicyRequest, ToolCall, redact_json,
+    FileScope, JsonlAudit, PathError, PolicyConfig, PolicyDecision, PolicyEngine, PolicyRequest,
+    RequestError, ToolCall, redact_json,
 };
 use uuid::Uuid;
 
@@ -47,6 +48,9 @@ struct Args {
     provider: String,
     project: String,
     root: PathBuf,
+    /// Escopo de arquivos (JSON de `FileScope`), relido a cada chamada para
+    /// valer na hora quando o app muda as pastas liberadas.
+    scope: Option<PathBuf>,
     timeout: Duration,
 }
 
@@ -81,6 +85,7 @@ impl Args {
         let mut provider = String::from("claude-code");
         let mut project = String::from("default");
         let mut root = None;
+        let mut scope = None;
         let mut timeout_ms = DEFAULT_TIMEOUT_MS;
         let mut args = args.into_iter();
 
@@ -102,6 +107,7 @@ impl Args {
                 "--provider" => provider = take(&mut args, "--provider")?,
                 "--project" => project = take(&mut args, "--project")?,
                 "--root" => root = Some(PathBuf::from(take(&mut args, "--root")?)),
+                "--scope" => scope = Some(PathBuf::from(take(&mut args, "--scope")?)),
                 "--timeout-ms" => {
                     let value = take(&mut args, "--timeout-ms")?;
                     timeout_ms = value
@@ -131,6 +137,7 @@ impl Args {
             provider,
             project,
             root: root.ok_or_else(|| format!("--root é obrigatório\n{}", usage()))?,
+            scope,
             timeout: Duration::from_millis(timeout_ms),
         })
     }
@@ -143,7 +150,7 @@ fn take(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, S
 fn usage() -> String {
     String::from(
         "uso: ultron-hook pretooluse --policy <policy.json> --audit <audit.jsonl> \
-         [--session <uuid> | env ULTRON_SESSION_ID] --root <diretório> [--provider <id>] [--project <nome>] [--timeout-ms N]",
+         [--session <uuid> | env ULTRON_SESSION_ID] --root <diretório> [--scope <escopo.json>] [--provider <id>] [--project <nome>] [--timeout-ms N]",
     )
 }
 
@@ -173,15 +180,30 @@ fn decide(args: &Args) -> Result<PolicyDecision, &'static str> {
 
     let tool_name = payload.tool_name.clone();
     let redacted_input = redact_json(&payload.tool_input);
-    let request = PolicyRequest::parse(ToolCall {
-        session_id: args.session,
-        provider_id: args.provider.clone(),
-        project: args.project.clone(),
-        tool: payload.tool_name,
-        input: payload.tool_input,
-        root: args.root.clone(),
-    })
-    .map_err(|_| "entrada malformada")?;
+    // Sem o arquivo de escopo que o app indicou, nada passa (fail-closed).
+    let scope = match &args.scope {
+        None => FileScope::default(),
+        Some(path) => std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<FileScope>(&text).ok())
+            .ok_or("escopo de arquivos indisponível")?,
+    };
+    let request = PolicyRequest::parse_in(
+        ToolCall {
+            session_id: args.session,
+            provider_id: args.provider.clone(),
+            project: args.project.clone(),
+            tool: payload.tool_name,
+            input: payload.tool_input,
+            root: args.root.clone(),
+        },
+        &scope,
+    )
+    .map_err(|e| match e {
+        RequestError::Path(PathError::Blocked) => "pasta protegida",
+        RequestError::Path(_) => "caminho fora das pastas liberadas",
+        _ => "entrada malformada",
+    })?;
 
     let timeout = chrono::Duration::from_std(args.timeout).unwrap_or(chrono::Duration::zero());
     let deadline = Utc::now() + timeout;

@@ -15,8 +15,12 @@ pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
 pub struct AppConfig {
     /// Nome do projeto (aparece na auditoria e no MCP).
     pub project_name: String,
-    /// Pasta em que o Ultron pode ler e escrever. Padrão: diretório atual.
+    /// Pasta de trabalho: onde os agentes começam e de onde partem caminhos
+    /// relativos. Padrão: a pasta pessoal. Não limita os arquivos: o Ultron
+    /// mexe em toda a pasta pessoal e nas `extra_folders`.
     pub project_root: Option<PathBuf>,
+    /// Pastas liberadas além da pessoal (outro disco, por exemplo).
+    pub extra_folders: Vec<PathBuf>,
     pub profile: AutonomyProfile,
     /// Vault Markdown (Obsidian) indexado na memória.
     pub vault_root: Option<PathBuf>,
@@ -32,6 +36,7 @@ impl Default for AppConfig {
         Self {
             project_name: String::from("default"),
             project_root: None,
+            extra_folders: Vec::new(),
             profile: AutonomyProfile::Assisted,
             vault_root: None,
             claude: ClaudeSettings::default(),
@@ -143,12 +148,34 @@ pub enum ConfigError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("não foi possível gravar {path}: {source}")]
+    Write {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[error("config.json inválido: {0}")]
     Parse(#[from] serde_json::Error),
 }
 
 impl AppConfig {
     pub const FILE_NAME: &'static str = "config.json";
+
+    /// Grava só `extra_folders` no `config.json`, preservando o resto do
+    /// arquivo como o usuário escreveu (variáveis de ambiente não entram).
+    pub fn save_extra_folders(data_dir: &Path, folders: &[PathBuf]) -> Result<(), ConfigError> {
+        let path = data_dir.join(Self::FILE_NAME);
+        let mut doc = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<serde_json::Value>(&text)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(source) => return Err(ConfigError::Read { path, source }),
+        };
+        if !doc.is_object() {
+            doc = serde_json::json!({});
+        }
+        doc["extra_folders"] = serde_json::json!(folders);
+        let text = serde_json::to_vec_pretty(&doc).unwrap_or_default();
+        std::fs::write(&path, text).map_err(|source| ConfigError::Write { path, source })
+    }
 
     /// Lê `config.json` (se existir) e aplica as variáveis de ambiente.
     pub fn load(data_dir: &Path) -> Result<Self, ConfigError> {
@@ -174,6 +201,13 @@ impl AppConfig {
         let non_empty = |key: &str| get(key).filter(|v| !v.trim().is_empty());
         if let Some(v) = non_empty("ULTRON_PROJECT_ROOT") {
             self.project_root = Some(PathBuf::from(v));
+        }
+        if let Some(v) = get("ULTRON_EXTRA_FOLDERS") {
+            for folder in std::env::split_paths(&v) {
+                if !folder.as_os_str().is_empty() && !self.extra_folders.contains(&folder) {
+                    self.extra_folders.push(folder);
+                }
+            }
         }
         if let Some(v) = non_empty("ULTRON_PROJECT_NAME") {
             self.project_name = v;

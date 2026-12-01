@@ -31,6 +31,17 @@ export interface AppStatusDto {
   desktopInput: boolean;
   /** Programas com CLI do CLI-Anything no PATH (ausente em Cores antigos). */
   cliTools?: string[];
+  /** Pastas onde o Ultron mexe em arquivos (ausente em Cores antigos). */
+  folders?: FoldersDto;
+}
+
+export interface FoldersDto {
+  /** Todas as liberadas: a pasta pessoal e as extras. */
+  roots: string[];
+  /** As extras, que dá para tirar. */
+  extra: string[];
+  /** Pastas protegidas (segredos, dados do Ultron) dentro delas. */
+  protected: number;
 }
 
 export interface SessionDto {

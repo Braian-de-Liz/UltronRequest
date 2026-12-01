@@ -177,7 +177,7 @@ fn denied_tool_returns_deny_with_reason_and_writes_audit() {
     let output = h.run(&escape_payload.to_string(), &[]);
     let (decision, reason) = parse_decision(&output);
     assert_eq!(decision, "deny");
-    assert_eq!(reason, "entrada malformada");
+    assert_eq!(reason, "caminho fora das pastas liberadas");
 }
 
 #[test]
@@ -289,4 +289,49 @@ fn expired_timeout_fails_closed() {
 fn invalid_cli_args_exit_with_code_2() {
     let output = run_hook_raw(&["desconhecido"], &[], "{}");
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn scope_file_frees_other_folders_and_blocks_secrets() {
+    let h = HookHarness::new(&assisted_config());
+    let base = std::fs::canonicalize(h.dir.path()).unwrap();
+    let extra = base.join("dados");
+    let secrets = base.join("workspace/.ssh");
+    fs::create_dir_all(&extra).unwrap();
+    fs::create_dir_all(&secrets).unwrap();
+    let scope = h.dir.path().join("scope.json");
+    fs::write(
+        &scope,
+        serde_json::to_string(&ultron_security::FileScope::new(
+            [base.join("workspace"), extra.clone()],
+            [secrets.clone()],
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let read = |path: PathBuf| {
+        json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Read",
+            "tool_input": { "file_path": path.to_string_lossy() }
+        })
+        .to_string()
+    };
+    let scope_arg = ["--scope", scope.to_str().unwrap()];
+
+    // Sem --scope, a outra pasta está fora; com ele, está liberada.
+    let (decision, _) = parse_decision(&h.run(&read(extra.join("a.txt")), &[]));
+    assert_eq!(decision, "deny");
+    let (decision, _) = parse_decision(&h.run(&read(extra.join("a.txt")), &scope_arg));
+    assert_eq!(decision, "allow");
+
+    let (decision, reason) = parse_decision(&h.run(&read(secrets.join("id")), &scope_arg));
+    assert_eq!(decision, "deny");
+    assert_eq!(reason, "pasta protegida");
+
+    // Arquivo de escopo sumiu: nega tudo (fail-closed).
+    fs::remove_file(&scope).unwrap();
+    let (decision, reason) = parse_decision(&h.run(&read(extra.join("a.txt")), &scope_arg));
+    assert_eq!(decision, "deny");
+    assert_eq!(reason, "escopo de arquivos indisponível");
 }

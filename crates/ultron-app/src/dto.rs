@@ -87,6 +87,9 @@ pub struct VoiceStatus {
 pub struct AppStatus {
     pub project: String,
     pub project_root: String,
+    /// Onde o Ultron pode mexer em arquivos.
+    #[serde(default)]
+    pub folders: FoldersDto,
     pub data_dir: String,
     pub profile: String,
     pub providers: Vec<ProviderDto>,
@@ -100,6 +103,17 @@ pub struct AppStatus {
     /// disponíveis para o motor Nativo.
     #[serde(default)]
     pub cli_tools: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldersDto {
+    /// Todas as pastas liberadas (a pessoal e as extras).
+    pub roots: Vec<String>,
+    /// As extras, que o usuário pode tirar.
+    pub extra: Vec<String>,
+    /// Quantas pastas protegidas (segredos, dados do Ultron) há dentro.
+    pub protected: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

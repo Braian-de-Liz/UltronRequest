@@ -4,6 +4,9 @@
 //! resolvidos dentro da raiz permitida são rejeitados, não "corrigidos".
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PathError {
@@ -17,10 +20,71 @@ pub enum PathError {
     DriveRelative,
     #[error("caminho escapa da raiz permitida")]
     OutsideRoot,
+    #[error("pasta protegida (segredos ou dados do Ultron)")]
+    Blocked,
     #[error("nome reservado do Windows: {0}")]
     Reserved(String),
     #[error("caminho não pôde ser resolvido")]
     Unresolvable,
+}
+
+/// Onde as ferramentas podem mexer em arquivos: dentro de alguma das
+/// `roots` e fora de todas as `blocked` (segredos, dados do próprio Ultron).
+/// Vazio = só a pasta de trabalho de cada chamada (comportamento antigo).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FileScope {
+    pub roots: Vec<PathBuf>,
+    pub blocked: Vec<PathBuf>,
+}
+
+impl FileScope {
+    /// Canoniza as pastas (as que existem), para comparar com caminhos reais.
+    pub fn new(
+        roots: impl IntoIterator<Item = PathBuf>,
+        blocked: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
+        let canonical = |p: PathBuf| match std::fs::canonicalize(&p) {
+            Ok(real) => strip_verbatim(&real),
+            Err(_) => p,
+        };
+        let mut roots: Vec<PathBuf> = roots.into_iter().map(canonical).collect();
+        roots.dedup();
+        Self {
+            roots,
+            blocked: blocked.into_iter().map(canonical).collect(),
+        }
+    }
+
+    /// `Ok` se o caminho (absoluto, normalizado) está liberado.
+    pub fn check(&self, path: &Path) -> Result<(), PathError> {
+        if !self.roots.iter().any(|root| is_within(root, path)) {
+            return Err(PathError::OutsideRoot);
+        }
+        if self.blocked.iter().any(|blocked| is_within(blocked, path)) {
+            return Err(PathError::Blocked);
+        }
+        Ok(())
+    }
+}
+
+/// Escopo compartilhado e trocável em tempo de execução (adicionar uma pasta
+/// nas Configurações vale na hora para todos que usam o mesmo handle).
+#[derive(Debug, Clone, Default)]
+pub struct ScopeHandle(Arc<RwLock<FileScope>>);
+
+impl ScopeHandle {
+    pub fn new(scope: FileScope) -> Self {
+        Self(Arc::new(RwLock::new(scope)))
+    }
+
+    pub fn get(&self) -> FileScope {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set(&self, scope: FileScope) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = scope;
+    }
 }
 
 /// Resolve `raw` contra `root` e garante que o resultado fica dentro dela.
@@ -29,6 +93,30 @@ pub enum PathError {
 /// caminho já existe: aí `canonicalize` resolve links simbólicos e a contenção
 /// é verificada de novo sobre o caminho real.
 pub fn normalize_under(root: &Path, raw: &str) -> Result<PathBuf, PathError> {
+    normalize_with(root, raw, |path| {
+        if is_within(root, path) {
+            Ok(())
+        } else {
+            Err(PathError::OutsideRoot)
+        }
+    })
+}
+
+/// Como [`normalize_under`], mas o caminho pode estar em qualquer pasta do
+/// escopo (e nunca numa protegida). Relativos partem de `work`. Escopo vazio
+/// vale como "só `work`".
+pub fn normalize_in(work: &Path, scope: &FileScope, raw: &str) -> Result<PathBuf, PathError> {
+    if scope.roots.is_empty() {
+        return normalize_under(work, raw);
+    }
+    normalize_with(work, raw, |path| scope.check(path))
+}
+
+fn normalize_with(
+    root: &Path,
+    raw: &str,
+    allowed: impl Fn(&Path) -> Result<(), PathError>,
+) -> Result<PathBuf, PathError> {
     if raw.is_empty() {
         return Err(PathError::Empty);
     }
@@ -51,18 +139,14 @@ pub fn normalize_under(root: &Path, raw: &str) -> Result<PathBuf, PathError> {
         root.join(stripped)
     };
     let normalized = lexical(&candidate)?;
-    if !is_within(root, &normalized) {
-        return Err(PathError::OutsideRoot);
-    }
+    allowed(&normalized)?;
 
     match std::fs::canonicalize(&normalized) {
         Ok(real) => {
+            // Link simbólico: a regra vale para onde ele aponta de verdade.
             let real = strip_verbatim(&real);
-            if is_within(root, &real) {
-                Ok(real)
-            } else {
-                Err(PathError::OutsideRoot)
-            }
+            allowed(&real)?;
+            Ok(real)
         }
         Err(_) if normalized.exists() => Err(PathError::Unresolvable),
         Err(_) => Ok(normalized),

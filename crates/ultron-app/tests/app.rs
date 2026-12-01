@@ -707,3 +707,95 @@ async fn claude_code_command_runs_only_after_approval_in_the_ultron_modal() {
         "o allow consumiu a aprovação: {last}"
     );
 }
+
+#[tokio::test]
+async fn folders_added_in_settings_apply_at_once_and_secrets_stay_protected() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    let disco = dir.path().join("disco-d");
+    // Como no app real, os dados do Ultron ficam dentro de uma pasta
+    // liberada (a pessoal, em AppData) e mesmo assim são protegidos.
+    let data = project.join(".ultron");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&disco).unwrap();
+    std::fs::write(disco.join("planilha.csv"), "mes,valor\njan,10").unwrap();
+    let planilha = std::fs::canonicalize(&disco).unwrap().join("planilha.csv");
+    let read = |id: &str| {
+        sse_tool(
+            id,
+            "read_file",
+            json!({ "path": planilha.to_string_lossy() }),
+        )
+    };
+    let (base, bodies) = llm_server(vec![
+        read("c1"),
+        sse_text("Fora das pastas."),
+        read("c2"),
+        sse_text("Li."),
+        sse_tool(
+            "c3",
+            "read_file",
+            json!({ "path": data.join("config.json").to_string_lossy() }),
+        ),
+        sse_text("Protegido."),
+    ])
+    .await;
+    let app = UltronApp::start(native_config(&project, base), &data)
+        .await
+        .unwrap();
+    let tool_result = |n: usize| -> String {
+        let body = &bodies.lock().unwrap()[n];
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "tool")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let session = app.create_session("pastas").await.unwrap();
+
+    // Antes: a pasta não está liberada.
+    app.send(session.id, NATIVE_ID, "leia a planilha")
+        .await
+        .unwrap();
+    let refused = tool_result(1);
+    assert!(refused.contains("caminho recusado"), "{refused}");
+    assert!(!refused.contains("jan,10"));
+
+    // Liberada nas Configurações: vale já no próximo pedido, sem reabrir.
+    app.add_folder(&disco.to_string_lossy()).unwrap();
+    let status = app.status();
+    assert_eq!(status.folders.extra.len(), 1);
+    assert!(status.folders.protected > 0);
+    app.send(session.id, NATIVE_ID, "leia de novo")
+        .await
+        .unwrap();
+    assert!(tool_result(3).contains("jan,10"));
+
+    // Os dados do Ultron (config, política, auditoria) nunca são liberados.
+    app.send(session.id, NATIVE_ID, "leia a configuração")
+        .await
+        .unwrap();
+    assert!(
+        tool_result(5).contains("pasta protegida"),
+        "{}",
+        tool_result(5)
+    );
+    assert!(app.add_folder(&data.to_string_lossy()).is_err());
+    assert!(app.add_folder("relativa").is_err());
+
+    // Fica gravado no config.json, e o arquivo do hook acompanha.
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(data.join("config.json")).unwrap()).unwrap();
+    assert_eq!(saved["extra_folders"].as_array().unwrap().len(), 1);
+    let scope_file = std::fs::read_to_string(data.join(ultron_app::scope::SCOPE_FILE)).unwrap();
+    assert!(scope_file.contains("disco-d"));
+
+    app.remove_folder(&disco.to_string_lossy()).unwrap();
+    assert!(app.status().folders.extra.is_empty());
+    assert!(app.remove_folder(&disco.to_string_lossy()).is_err());
+}

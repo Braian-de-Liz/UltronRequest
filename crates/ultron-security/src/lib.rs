@@ -16,6 +16,8 @@ pub use approval::{Approval, ApprovalGrant, ApprovalStore};
 pub use audit::{AuditDecision, AuditEntry, AuditError, AuditSink, JsonlAudit};
 pub use config::{AutonomyProfile, ConfigError, PolicyConfig, RiskLevel, ToolRule};
 pub use engine::{PolicyDecision, PolicyEngine};
-pub use path::{PathError, is_within, normalize_under, strip_verbatim};
+pub use path::{
+    FileScope, PathError, ScopeHandle, is_within, normalize_in, normalize_under, strip_verbatim,
+};
 pub use redact::{redact_json, redact_text};
 pub use request::{PolicyRequest, RequestError, ToolCall};

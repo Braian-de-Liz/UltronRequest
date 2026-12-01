@@ -31,6 +31,9 @@ export interface UltronStore {
   refreshGraph: () => void;
   speakReplies: boolean;
   setSpeakReplies: (on: boolean) => void;
+  /** Libera uma pasta para arquivos; `false` se o Core recusou. */
+  addFolder: (path: string) => Promise<boolean>;
+  removeFolder: (path: string) => void;
 
   providers: ProviderInfo[];
   coreState: CoreState;

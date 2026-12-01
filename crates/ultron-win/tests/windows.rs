@@ -59,7 +59,10 @@ fn app_inexistente_da_nao_encontrado() {
 fn captura_a_tela_inteira() {
     let shot = ultron_win::capture_screen().unwrap();
     assert!(shot.width > 0 && shot.height > 0);
-    assert_eq!(shot.bgra.len(), shot.width as usize * shot.height as usize * 4);
+    assert_eq!(
+        shot.bgra.len(),
+        shot.width as usize * shot.height as usize * 4
+    );
     // Uma tela de verdade nunca é de uma cor só.
     let first = &shot.bgra[..3];
     assert!(shot.bgra.chunks_exact(4).any(|p| &p[..3] != first));
@@ -73,7 +76,10 @@ fn captura_uma_janela_aberta() {
         .into_iter()
         .find_map(|w| ultron_win::capture_window(w.hwnd).ok());
     let shot = window.expect("nenhuma janela pôde ser capturada");
-    assert_eq!(shot.bgra.len(), shot.width as usize * shot.height as usize * 4);
+    assert_eq!(
+        shot.bgra.len(),
+        shot.width as usize * shot.height as usize * 4
+    );
 }
 
 #[test]

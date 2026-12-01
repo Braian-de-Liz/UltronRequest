@@ -19,6 +19,8 @@ pub const COMMANDS: &[&str] = &[
     "pending_approvals",
     "resolve_approval",
     "set_profile",
+    "add_folder",
+    "remove_folder",
     "audit_log",
     "knowledge_graph",
     "transcribe",
@@ -79,6 +81,16 @@ pub async fn invoke(app: &UltronApp, command: &str, args: Value) -> Result<Value
             let profile =
                 parse_profile(&text).ok_or_else(|| format!("perfil desconhecido: {text}"))?;
             app.set_profile(profile).map_err(e)?;
+            to_value(app.status())
+        }
+        "add_folder" => {
+            let path: String = arg(&args, "path")?;
+            app.add_folder(&path).map_err(e)?;
+            to_value(app.status())
+        }
+        "remove_folder" => {
+            let path: String = arg(&args, "path")?;
+            app.remove_folder(&path).map_err(e)?;
             to_value(app.status())
         }
         "audit_log" => {

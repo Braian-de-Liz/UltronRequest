@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::path::{PathError, normalize_under, strip_verbatim};
+use crate::path::{FileScope, PathError, normalize_in, strip_verbatim};
 use crate::redact::redact_json;
 
 /// Chamada bruta, como chega do agente.
@@ -42,7 +42,14 @@ pub struct PolicyRequest {
 }
 
 impl PolicyRequest {
+    /// Caminhos só dentro de `call.root`.
     pub fn parse(call: ToolCall) -> Result<Self, RequestError> {
+        Self::parse_in(call, &FileScope::default())
+    }
+
+    /// Caminhos em qualquer pasta do escopo (relativos partem de
+    /// `call.root`); pastas protegidas são recusadas.
+    pub fn parse_in(call: ToolCall, scope: &FileScope) -> Result<Self, RequestError> {
         if call.provider_id.trim().is_empty() {
             return Err(RequestError::Empty("provider_id"));
         }
@@ -63,7 +70,7 @@ impl PolicyRequest {
         collect_paths(&call.input, &mut raw_paths);
         let resolved_paths = raw_paths
             .iter()
-            .map(|raw| normalize_under(&root, raw))
+            .map(|raw| normalize_in(&root, scope, raw))
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(Self {

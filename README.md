@@ -73,9 +73,10 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 
 | Peça | Como ligar |
 | ---- | ---------- |
-| Pasta do projeto | `ULTRON_PROJECT_ROOT` (padrão: pasta de onde o app foi aberto) |
-| Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta do projeto, com o `ultron-hook` aplicando a política e a memória do Ultron por MCP |
-| Antigravity | `agy` 1.5+ no PATH (ou `ULTRON_AGY_BIN`), logado uma vez com `agy acp --login`; roda `agy acp` na pasta do projeto. Desliga com `"antigravity": { "enabled": false }` |
+| Arquivos | O Ultron mexe em **toda a pasta pessoal** e nas pastas extras liberadas nas Configurações (ou em `extra_folders` no `config.json`, ou `ULTRON_EXTRA_FOLDERS` separado como o PATH). Vale na hora, sem reabrir, para o motor Nativo, os agentes ACP e o hook do Claude Code. Pastas de segredos ficam sempre protegidas, mesmo dentro de uma liberada: `.ssh`, credenciais de nuvem e do Windows, perfis de navegador (senhas e cookies), configurações de agentes (`.claude`, `.gemini`...) e os dados do próprio Ultron. Ler é livre; escrever pede aprovação |
+| Pasta de trabalho | Onde os agentes começam e de onde partem caminhos relativos: `ULTRON_PROJECT_ROOT`, senão a pasta pessoal. Não importa de onde o app foi aberto (pelo menu Iniciar seria a pasta do programa) |
+| Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta de trabalho, com o `ultron-hook` aplicando a política e a memória do Ultron por MCP |
+| Antigravity | `agy` 1.5+ no PATH (ou `ULTRON_AGY_BIN`), logado uma vez com `agy acp --login`; roda `agy acp` na pasta de trabalho. Desliga com `"antigravity": { "enabled": false }` |
 | Kiro | `ULTRON_KIRO_BIN` ou `"kiro": { "enabled": true }` com `kiro-cli` no PATH; roda `kiro-cli acp` |
 | Motor Nativo | `ANTHROPIC_API_KEY`, ou `ULTRON_NATIVE_API=ollama` + `ULTRON_NATIVE_MODEL` (+ `ULTRON_NATIVE_BASE_URL`) |
 | Memória | `ULTRON_VAULT` apontando para um vault Markdown/Obsidian |
@@ -100,7 +101,7 @@ com o motivo, em vez de derrubar o app.
 
 O Ultron fala o [Agent Client Protocol](https://agentclientprotocol.com) v1
 com `agy acp` (Antigravity CLI 1.5+) e `kiro-cli acp`. O agente roda com as
-próprias ferramentas na pasta do projeto, e cada pedido de permissão dele
+próprias ferramentas a partir da pasta de trabalho, e cada pedido de permissão dele
 passa pela política do Ultron como `acp_<tipo>`:
 
 | Tipo no ACP | Regra |
@@ -109,7 +110,7 @@ passa pela política do Ultron como `acp_<tipo>`:
 | `switch_mode`, `fetch` | L1: permitido (Observer nega) |
 | `edit`, `delete`, `move`, `execute`, `other` | L2: modal de aprovação |
 
-Caminhos fora do projeto na entrada da ferramenta são negados. O Ultron
+Caminhos fora das pastas liberadas, ou em pastas protegidas, são negados. O Ultron
 responde sempre "permitir uma vez", nunca "permitir sempre", para que cada
 chamada passe pela política. Se o agente já executa sozinho, por configuração
 própria, sem pedir permissão, essa decisão é dele: confira as permissões do
@@ -140,7 +141,7 @@ encontrados nas Configurações. O motor Nativo ganha três ferramentas:
 | ---------- | ----- | --------- |
 | `cli_list` | L0 | Lista os programas disponíveis |
 | `cli_help` | L1 | Ajuda do CLI ou de um subcomando (`--help`) |
-| `cli_run` | L2 + efeito externo | Roda um comando com `--json`, **sem shell**, na pasta do projeto; tempo limite de 5 min (o grupo de processos inteiro é encerrado) e saída truncada em 64 KB |
+| `cli_run` | L2 + efeito externo | Roda um comando com `--json`, **sem shell**, na pasta de trabalho; tempo limite de 5 min (o grupo de processos inteiro é encerrado) e saída truncada em 64 KB |
 
 `cli_run` pede aprovação em todos os perfis, inclusive no sandbox autônomo:
 o comando mexe de verdade no programa e nos arquivos. Teste primeiro numa

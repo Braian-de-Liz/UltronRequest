@@ -394,6 +394,31 @@ export function useCoreStore(backend: Backend): UltronStore {
     [backend, fail],
   );
 
+  const addFolder = useCallback(
+    (path: string) =>
+      backend
+        .invoke<AppStatusDto>('add_folder', { path })
+        .then((st) => {
+          setStatus(st);
+          return true;
+        })
+        .catch((err: unknown) => {
+          fail(err);
+          return false;
+        }),
+    [backend, fail],
+  );
+
+  const removeFolder = useCallback(
+    (path: string) => {
+      backend
+        .invoke<AppStatusDto>('remove_folder', { path })
+        .then(setStatus)
+        .catch(fail);
+    },
+    [backend, fail],
+  );
+
   const togglePushToTalk = useCallback(() => {
     if (voiceState === 'recording') {
       const rec = recording.current;
@@ -476,6 +501,8 @@ export function useCoreStore(backend: Backend): UltronStore {
     dismissNotice: () => setNotice(null),
     busy,
     cancelTurn,
+    addFolder,
+    removeFolder,
     graph,
     refreshAudit,
     refreshGraph,

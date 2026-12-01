@@ -14,6 +14,7 @@ pub mod commands;
 pub mod config;
 pub mod dto;
 pub mod memory;
+pub mod scope;
 pub mod tools;
 pub mod voice;
 

@@ -22,24 +22,16 @@ async fn ultron_invoke(
     commands::invoke(&state, &command, args.unwrap_or(Value::Null)).await
 }
 
-/// Raiz do projeto quando nada foi configurado: a pasta de onde o app foi
-/// aberto, ou a pasta pessoal quando ele foi aberto pelo menu (cwd = `/`).
-fn default_project_root(home: Option<PathBuf>) -> Option<PathBuf> {
-    let cwd = std::env::current_dir().ok()?;
-    if cwd.parent().is_none() {
-        return home;
-    }
-    Some(cwd)
-}
-
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
             // Pasta de dados persistente do sistema (não a temporária).
             let data_dir = app.path().app_data_dir()?;
             let mut config = AppConfig::load(&data_dir)?;
+            // Sem pasta de trabalho configurada, vale a pasta pessoal (não a de
+            // onde o app foi aberto: pelo menu Iniciar seria a do programa).
             if config.project_root.is_none() {
-                config.project_root = default_project_root(app.path().home_dir().ok());
+                config.project_root = app.path().home_dir().ok();
             }
             // Em desenvolvimento o `ultron-hook` fica no target do workspace.
             if cfg!(debug_assertions) && config.claude.hook_executable.is_none() {

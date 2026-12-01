@@ -283,6 +283,8 @@ export function useDemoStore(): UltronStore {
     refreshGraph: () => {},
     speakReplies: false,
     setSpeakReplies: () => {},
+    addFolder: async () => false,
+    removeFolder: () => {},
     providers: DEFAULT_PROVIDERS,
     coreState,
     activeView,

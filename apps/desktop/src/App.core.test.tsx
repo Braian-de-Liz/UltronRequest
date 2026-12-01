@@ -85,6 +85,25 @@ class FakeBackend implements Backend {
               decision: 'require_approval',
             },
           ];
+        case 'add_folder': {
+          const path = String(args.path);
+          if (!path.startsWith('/')) throw new Error(`use o caminho completo da pasta, não '${path}'`);
+          const folders = this.st.folders ?? { roots: [], extra: [], protected: 0 };
+          this.st = {
+            ...this.st,
+            folders: { ...folders, roots: [...folders.roots, path], extra: [...folders.extra, path] },
+          };
+          return this.st;
+        }
+        case 'remove_folder': {
+          const folders = this.st.folders ?? { roots: [], extra: [], protected: 0 };
+          const keep = (p: string) => p !== args.path;
+          this.st = {
+            ...this.st,
+            folders: { ...folders, roots: folders.roots.filter(keep), extra: folders.extra.filter(keep) },
+          };
+          return this.st;
+        }
         default:
           return null;
       }
@@ -211,6 +230,36 @@ describe('Ultron ligado ao Core', () => {
 
     await user.click(screen.getByRole('button', { name: 'Configurações' }));
     expect(screen.getByTestId('core-status')).toHaveTextContent('blender, gimp · via CLI-Anything');
+  });
+
+  it('libera e tira pastas pelas Configurações; a pessoal não sai', async () => {
+    backend.st = status({ folders: { roots: ['/home/eu'], extra: [], protected: 42 } });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+    await user.click(screen.getByRole('button', { name: 'Configurações' }));
+
+    const panel = screen.getByTestId('folders-panel');
+    expect(panel).toHaveTextContent('/home/eu');
+    expect(panel).toHaveTextContent('42 pastas de segredos');
+    expect(screen.queryByRole('button', { name: 'Tirar /home/eu' })).toBeNull();
+
+    // Caminho relativo: o Core recusa e o aviso aparece; o texto fica no campo.
+    const input = screen.getByRole('textbox', { name: 'Caminho da pasta' });
+    await user.type(input, 'Projetos');
+    await user.click(screen.getByRole('button', { name: 'Liberar' }));
+    await waitFor(() => expect(screen.getByText(/caminho completo/)).toBeInTheDocument());
+    expect(input).toHaveValue('Projetos');
+
+    await user.clear(input);
+    await user.type(input, '/mnt/dados');
+    await user.click(screen.getByRole('button', { name: 'Liberar' }));
+    await waitFor(() => expect(screen.getByTestId('folders-panel')).toHaveTextContent('/mnt/dados'));
+    expect(input).toHaveValue('');
+    expect(backend.calls.find((c) => c.command === 'add_folder' && c.args.path === '/mnt/dados')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Tirar /mnt/dados' }));
+    await waitFor(() => expect(screen.getByTestId('folders-panel')).not.toHaveTextContent('/mnt/dados'));
   });
 
   it('mostra auditoria real e o estado vazio do grafo sem vault', async () => {

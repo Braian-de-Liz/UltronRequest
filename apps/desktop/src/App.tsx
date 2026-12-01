@@ -15,6 +15,7 @@ import {
 
 import { AgentMonitorPanel } from './components/AgentMonitorPanel';
 import { ApprovalModal } from './components/ApprovalModal';
+import { FoldersPanel } from './components/FoldersPanel';
 import { KnowledgeGraph3D } from './components/KnowledgeGraph3D';
 import { ParticleModel } from './components/ParticleModel';
 import { disintegrate } from './effects/disintegrate';
@@ -257,7 +258,7 @@ export function App() {
           {isCore && store.status ? (
             <dl className="status-list" data-testid="core-status">
               <div>
-                <dt>Projeto</dt>
+                <dt>Trabalho</dt>
                 <dd className="mono" title={store.status.projectRoot}>
                   {store.status.projectRoot}
                 </dd>
@@ -289,6 +290,13 @@ export function App() {
             </dl>
           ) : (
             <p className="popover-note">Modo demonstração · nada é executado</p>
+          )}
+          {isCore && store.status?.folders && (
+            <FoldersPanel
+              folders={store.status.folders}
+              onAdd={store.addFolder}
+              onRemove={store.removeFolder}
+            />
           )}
           {isCore && store.status?.voice.tts && (
             <label className="toggle">
