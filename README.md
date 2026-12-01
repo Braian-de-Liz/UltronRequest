@@ -146,6 +146,8 @@ o comando mexe de verdade no programa e nos arquivos. Teste primeiro numa
 cópia. No modo Claude Code, o próprio Claude chama `cli-anything-*` pelo
 Bash, e o `ultron-hook` aplica a política a esse comando como a qualquer outro.
 
+Detalhes em [docs/cli-anything.md](docs/cli-anything.md).
+
 ## Comandos
 
 ```powershell
