@@ -54,3 +54,30 @@ fn app_inexistente_da_nao_encontrado() {
     let err = ultron_win::open_start_app("ultron-app-que-nao-existe-123").unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
 }
+
+#[test]
+fn captura_a_tela_inteira() {
+    let shot = ultron_win::capture_screen().unwrap();
+    assert!(shot.width > 0 && shot.height > 0);
+    assert_eq!(shot.bgra.len(), shot.width as usize * shot.height as usize * 4);
+    // Uma tela de verdade nunca é de uma cor só.
+    let first = &shot.bgra[..3];
+    assert!(shot.bgra.chunks_exact(4).any(|p| &p[..3] != first));
+}
+
+#[test]
+fn captura_uma_janela_aberta() {
+    // Qualquer janela visível e não minimizada serve (o próprio terminal).
+    let window = ultron_win::list_windows()
+        .unwrap()
+        .into_iter()
+        .find_map(|w| ultron_win::capture_window(w.hwnd).ok());
+    let shot = window.expect("nenhuma janela pôde ser capturada");
+    assert_eq!(shot.bgra.len(), shot.width as usize * shot.height as usize * 4);
+}
+
+#[test]
+fn capturar_janela_inexistente_da_nao_encontrado() {
+    let err = ultron_win::capture_window(0x7FFF_FFF0).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+}

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use ultron_providers::ToolDefinition;
+use ultron_providers::{LlmImage, ToolDefinition};
 use uuid::Uuid;
 
 /// Chamada de ferramenta já autorizada pelo Policy Engine.
@@ -22,6 +22,9 @@ pub struct ToolExecution {
 pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
+    /// Imagens para o modelo ver (captura de tela). Vão só para a rodada
+    /// atual: não ficam no histórico salvo nem nos eventos.
+    pub images: Vec<LlmImage>,
 }
 
 impl ToolOutput {
@@ -29,13 +32,20 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            images: Vec::new(),
         }
+    }
+
+    pub fn with_image(mut self, image: LlmImage) -> Self {
+        self.images.push(image);
+        self
     }
 
     pub fn err(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
             is_error: true,
+            images: Vec::new(),
         }
     }
 }

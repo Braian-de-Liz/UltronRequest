@@ -874,3 +874,64 @@ async fn memory_context_goes_into_the_system_prompt_but_not_into_history() {
     let stored = h.core.store().list_messages(session.id).await.unwrap();
     assert!(stored.iter().all(|m| !m.content.contains("sextas")));
 }
+
+#[tokio::test]
+async fn tool_images_reach_the_model_once_and_stay_out_of_history() {
+    let h = NativeHarness::new().await;
+    let image = ultron_providers::LlmImage {
+        media_type: "image/png".to_owned(),
+        data: "iVBORw0KGgo=".to_owned(),
+    };
+    h.tools.set_output(
+        "Read",
+        ToolOutput::ok("captura 10x10").with_image(image.clone()),
+    );
+    let llm = Arc::new(ScriptedLlm::new("anthropic"));
+    llm.push_turn(vec![
+        LlmEvent::ToolUse {
+            call_id: "call_1".to_owned(),
+            name: "Read".to_owned(),
+            input: json!({ "file_path": "tela" }),
+        },
+        LlmEvent::Done {
+            stop_reason: StopReason::ToolUse,
+        },
+    ]);
+    llm.push_turn(final_turn("Vejo uma janela."));
+    llm.push_turn(final_turn("Ok."));
+    let engine = h.engine(
+        llm.clone(),
+        h.policy_config(),
+        NativeConfig::new("m", h.dir.path()),
+    );
+    let session = h.core.sessions().create("visao").await.unwrap();
+
+    engine.send(session.id, "o que tem na tela?").await.unwrap();
+    engine.send(session.id, "e agora?").await.unwrap();
+
+    // Na mesma rodada, o modelo recebe a imagem junto do resultado.
+    let second = &llm.requests()[1].messages;
+    let result = second.iter().find(|m| m.role == LlmRole::Tool).unwrap();
+    assert_eq!(result.images, vec![image]);
+    assert_eq!(result.content, "captura 10x10");
+
+    // No turno seguinte, o histórico tem só o aviso, sem a imagem.
+    let third = &llm.requests()[2].messages;
+    let old = third.iter().find(|m| m.role == LlmRole::Tool).unwrap();
+    assert!(old.images.is_empty());
+    assert!(old.content.starts_with("captura 10x10"));
+    assert!(old.content.contains("não guardada(s) no histórico"));
+
+    // E nada de base64 nos eventos salvos.
+    let events = h
+        .core
+        .store()
+        .list_events_by_correlation(session.id)
+        .await
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|e| !e.event.payload.to_string().contains("iVBORw0KGgo"))
+    );
+}

@@ -422,16 +422,25 @@ impl<A: AuditSink> NativeEngine<A> {
                 )
                 .await?;
 
+                // Imagens valem só para esta rodada: o histórico guarda um
+                // aviso no lugar (megabytes por captura, e o modelo pode
+                // capturar de novo se precisar).
+                let mut saved = truncate_utf8(&output.content, MAX_HISTORY_TOOL_BYTES);
+                if !output.images.is_empty() {
+                    saved.push_str(&format!(
+                        "\n[{} imagem(ns) vista(s) nesta rodada; não guardada(s) no histórico]",
+                        output.images.len()
+                    ));
+                }
                 round.results.push(ToolRoundResult {
                     call_id: call.call_id.clone(),
-                    content: truncate_utf8(&output.content, MAX_HISTORY_TOOL_BYTES),
+                    content: saved,
                     is_error: output.is_error,
                 });
-                messages.push(LlmMessage::tool_result(
-                    call.call_id,
-                    output.content,
-                    output.is_error,
-                ));
+                messages.push(
+                    LlmMessage::tool_result(call.call_id, output.content, output.is_error)
+                        .with_images(output.images),
+                );
             }
 
             // A rodada vai para o histórico para que o próximo turno saiba o

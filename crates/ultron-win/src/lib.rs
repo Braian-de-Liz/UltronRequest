@@ -31,6 +31,24 @@ impl Window {
     }
 }
 
+/// Imagem capturada: pixels BGRA de cima para baixo, `width * height * 4`
+/// bytes (o formato nativo do GDI; o canal alfa não é usado).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Capture {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+impl fmt::Debug for Capture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Capture")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Processo em execução.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
@@ -184,6 +202,17 @@ pub fn type_text(hwnd: isize, text: &str) -> Result<()> {
 /// Aciona o elemento pelo nome (UI Automation). Devolve o nome do elemento.
 pub fn click_element(hwnd: isize, name: &str) -> Result<String> {
     sys::click_element(hwnd, name)
+}
+
+/// Captura a tela inteira (todos os monitores), em pixels físicos.
+pub fn capture_screen() -> Result<Capture> {
+    sys::capture_screen()
+}
+
+/// Captura a área interna da janela, mesmo coberta por outras. As
+/// coordenadas da imagem são as mesmas de [`click_point`].
+pub fn capture_window(hwnd: isize) -> Result<Capture> {
+    sys::capture_window(hwnd)
 }
 
 /// Abre pelo Shell (programas registrados, atalhos, documentos,

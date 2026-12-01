@@ -6,6 +6,7 @@
 //!
 //! Os nomes seguem o formato aceito pelas APIs de modelo (`[a-z_]`), sem ponto.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,9 +14,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use ultron_core::{ToolExecution, ToolOutput, ToolRuntime};
-use ultron_desktop::OsOperator;
+use ultron_desktop::{OsOperator, Screenshot, find_window, parse_point};
 use ultron_memory::VaultIndex;
-use ultron_providers::ToolDefinition;
+use ultron_providers::{LlmImage, ToolDefinition};
 use ultron_security::{RiskLevel, ToolRule, normalize_under};
 
 use crate::cli_anything::{self, Harness};
@@ -32,6 +33,7 @@ pub const FOCUS_WINDOW: &str = "focus_window";
 pub const LAUNCH_APP: &str = "launch_app";
 pub const TYPE_TEXT: &str = "type_text";
 pub const CLICK_ELEMENT: &str = "click_element";
+pub const SCREENSHOT: &str = "screenshot";
 pub const CLI_LIST: &str = "cli_list";
 pub const CLI_HELP: &str = "cli_help";
 pub const CLI_RUN: &str = "cli_run";
@@ -76,6 +78,9 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         // Agir em outra janela pode enviar, apagar ou comprar: sempre aprovação.
         rule(TYPE_TEXT, RiskLevel::L2, true),
         rule(CLICK_ELEMENT, RiskLevel::L2, true),
+        // Só olha, mas a imagem vai para o provedor do modelo e pode mostrar
+        // o que estiver aberto: L1 (o perfil Observador nega).
+        rule(SCREENSHOT, RiskLevel::L1, false),
         // CLI-Anything: listar é consulta; a ajuda roda o programa, mas só
         // para ler; o comando mexe de verdade no programa e nos arquivos
         // (e alguns, como n8n ou OBS, falam com o mundo): sempre aprovação.
@@ -93,6 +98,9 @@ pub struct AppTools {
     os: Option<Arc<dyn OsOperator>>,
     project: Option<String>,
     cli: Arc<Vec<Harness>>,
+    /// Escala da última captura de cada janela (id → pixels reais por pixel
+    /// da imagem), para `click_element` aceitar coordenadas da imagem.
+    captures: Arc<Mutex<HashMap<String, f64>>>,
 }
 
 impl std::fmt::Debug for AppTools {
@@ -114,6 +122,7 @@ impl AppTools {
             os: None,
             project: None,
             cli: Arc::new(Vec::new()),
+            captures: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -451,12 +460,87 @@ impl AppTools {
             CLICK_ELEMENT => {
                 let window = str_field(input, "window")?;
                 let element = str_field(input, "element")?;
+                // Coordenada de uma captura reduzida → coordenada real.
+                if let Some((x, y)) = parse_point(element)
+                    && let Some((id, scale)) = self.capture_scale(os.as_ref(), window)
+                {
+                    let real = |v: u32| (f64::from(v) * scale).round() as u32;
+                    let (rx, ry) = (real(x), real(y));
+                    os.click_element(&id, &format!("{rx},{ry}"))
+                        .map_err(|e| e.to_string())?;
+                    return Ok(if (rx, ry) == (x, y) {
+                        format!("clicado em {x},{y} em {window}")
+                    } else {
+                        format!("clicado em {x},{y} da captura ({rx},{ry} na janela) em {window}")
+                    });
+                }
                 os.click_element(window, element)
                     .map_err(|e| e.to_string())?;
                 Ok(format!("clicado: {element} em {window}"))
             }
             _ => Err(format!("ferramenta desconhecida: {tool}")),
         }
+    }
+}
+
+impl AppTools {
+    /// Janela capturada antes → (id, escala).
+    fn capture_scale(&self, os: &dyn OsOperator, window: &str) -> Option<(String, f64)> {
+        let captures = self.captures.lock().unwrap_or_else(|e| e.into_inner());
+        if captures.is_empty() {
+            return None;
+        }
+        let id = find_window(os.list_windows().ok()?, window)?.id;
+        captures.get(&id).map(|scale| (id, *scale))
+    }
+
+    /// Captura da tela ou de uma janela: texto para o modelo + a imagem.
+    fn screenshot(&self, input: &Value) -> Result<(String, LlmImage), String> {
+        let os = self.os()?;
+        let window = input
+            .get("window")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|w| !w.is_empty());
+        let (text, shot) = match window {
+            None => {
+                let shot = os.capture_screen().map_err(|e| e.to_string())?;
+                let text = format!(
+                    "Captura da tela inteira: imagem {}x{} (tela real {}x{}). Para clicar, \
+                     capture a janela desejada com screenshot(window) e use as coordenadas \
+                     daquela imagem.",
+                    shot.width, shot.height, shot.source_width, shot.source_height
+                );
+                (text, shot)
+            }
+            Some(query) => {
+                let (info, shot) = os.capture_window(query).map_err(|e| e.to_string())?;
+                self.captures
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(info.id.clone(), shot.scale());
+                let text = format!(
+                    "Captura da janela {} ({}): imagem {}x{} (área real {}x{}). \
+                     click_element aceita \"x,y\" nas coordenadas desta imagem; o Ultron \
+                     converte para a janela.",
+                    info.id,
+                    info.title,
+                    shot.width,
+                    shot.height,
+                    shot.source_width,
+                    shot.source_height
+                );
+                (text, shot)
+            }
+        };
+        Ok((text, png_image(&shot)))
+    }
+}
+
+fn png_image(shot: &Screenshot) -> LlmImage {
+    LlmImage {
+        media_type: String::from("image/png"),
+        data: ultron_desktop::image::base64(&shot.png),
     }
 }
 
@@ -501,26 +585,42 @@ impl ToolRuntime for AppTools {
         let input = call.input.clone();
         // Disco e processos são bloqueantes: fora do executor assíncrono.
         let result = tokio::task::spawn_blocking(move || match tool.as_str() {
-            READ_FILE => this.read_file(&input),
-            LIST_DIR => this.list_dir(&input),
-            SEARCH_FILES => this.search_files(&input),
-            WRITE_FILE => this.write_file(&input),
-            VAULT_SEARCH => this.vault_search(&input),
-            VAULT_READ => this.vault_read(&input),
-            LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | LAUNCH_APP | TYPE_TEXT
-            | CLICK_ELEMENT => this.os_call(&tool, &input),
-            CLI_LIST | CLI_HELP | CLI_RUN => this.cli_call(&tool, &input),
-            other => Err(format!("ferramenta desconhecida: {other}")),
+            SCREENSHOT => this
+                .screenshot(&input)
+                .map(|(text, image)| (text, Some(image))),
+            other => this.call_text(other, &input).map(|text| (text, None)),
         })
         .await
         .unwrap_or_else(|e| Err(format!("ferramenta falhou: {e}")));
         match result {
-            Ok(text) => ToolOutput::ok(text),
+            Ok((text, None)) => ToolOutput::ok(text),
+            Ok((text, Some(image))) => ToolOutput::ok(text).with_image(image),
             Err(text) => ToolOutput::err(text),
         }
     }
 
     fn definitions(&self) -> Vec<ToolDefinition> {
+        self.tool_definitions()
+    }
+}
+
+impl AppTools {
+    fn call_text(&self, tool: &str, input: &Value) -> Result<String, String> {
+        match tool {
+            READ_FILE => self.read_file(input),
+            LIST_DIR => self.list_dir(input),
+            SEARCH_FILES => self.search_files(input),
+            WRITE_FILE => self.write_file(input),
+            VAULT_SEARCH => self.vault_search(input),
+            VAULT_READ => self.vault_read(input),
+            LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | LAUNCH_APP | TYPE_TEXT
+            | CLICK_ELEMENT => self.os_call(tool, input),
+            CLI_LIST | CLI_HELP | CLI_RUN => self.cli_call(tool, input),
+            other => Err(format!("ferramenta desconhecida: {other}")),
+        }
+    }
+
+    fn tool_definitions(&self) -> Vec<ToolDefinition> {
         let path = json!({ "type": "string", "description": "Caminho relativo à raiz do projeto" });
         let mut defs = vec![
             def(
@@ -623,8 +723,16 @@ impl ToolRuntime for AppTools {
                 }),
             ));
             defs.push(def(
+                SCREENSHOT,
+                "Captura a tela e devolve a imagem para você ver. Com 'window' (id ou parte do título), só aquela janela, mesmo coberta por outras; sem, a tela inteira. Use para entender o que está aberto e achar onde clicar.",
+                json!({
+                    "type": "object",
+                    "properties": { "window": { "type": "string" } },
+                }),
+            ));
+            defs.push(def(
                 CLICK_ELEMENT,
-                "Clica num botão ou controle pelo nome visível, ou em \"x,y\" dentro da janela. Pede aprovação.",
+                "Clica num botão ou controle pelo nome visível, ou em \"x,y\" dentro da janela (se a janela foi capturada com screenshot, x,y são coordenadas daquela imagem). Pede aprovação.",
                 json!({
                     "type": "object",
                     "properties": {

@@ -51,6 +51,25 @@ pub struct ToolUseCall {
     pub input: Value,
 }
 
+/// Imagem enviada ao modelo (captura de tela devolvida por uma ferramenta).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlmImage {
+    /// `image/png`, `image/jpeg`...
+    pub media_type: String,
+    /// Bytes da imagem em base64 padrão (com `=`).
+    pub data: String,
+}
+
+impl std::fmt::Debug for LlmImage {
+    // Sem despejar megabytes de base64 nos logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmImage")
+            .field("media_type", &self.media_type)
+            .field("base64_len", &self.data.len())
+            .finish()
+    }
+}
+
 /// Mensagem no histórico enviado a um `LlmProvider`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmMessage {
@@ -62,6 +81,9 @@ pub struct LlmMessage {
     pub is_error: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolUseCall>,
+    /// Imagens junto do resultado de uma ferramenta (só em `LlmRole::Tool`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<LlmImage>,
 }
 
 impl LlmMessage {
@@ -72,6 +94,7 @@ impl LlmMessage {
             tool_call_id: None,
             is_error: false,
             tool_calls: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -82,6 +105,7 @@ impl LlmMessage {
             tool_call_id: None,
             is_error: false,
             tool_calls: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -92,6 +116,7 @@ impl LlmMessage {
             tool_call_id: None,
             is_error: false,
             tool_calls,
+            images: Vec::new(),
         }
     }
 
@@ -106,7 +131,14 @@ impl LlmMessage {
             tool_call_id: Some(call_id.into()),
             is_error,
             tool_calls: Vec::new(),
+            images: Vec::new(),
         }
+    }
+
+    /// Resultado de ferramenta com imagens (ex.: captura de tela).
+    pub fn with_images(mut self, images: Vec<LlmImage>) -> Self {
+        self.images = images;
+        self
     }
 }
 

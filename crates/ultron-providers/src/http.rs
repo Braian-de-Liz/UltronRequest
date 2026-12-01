@@ -282,15 +282,35 @@ pub fn anthropic_body(request: &LlmRequest, default_max_tokens: u32) -> Value {
                 }
                 ("assistant", blocks)
             }
-            LlmRole::Tool => (
-                "user",
-                vec![json!({
-                    "type": "tool_result",
-                    "tool_use_id": message.tool_call_id.clone().unwrap_or_default(),
-                    "content": message.content,
-                    "is_error": message.is_error,
-                })],
-            ),
+            LlmRole::Tool => {
+                // Com imagens, o conteúdo vira uma lista de blocos: o texto e
+                // cada imagem em base64 (a API aceita imagem em `tool_result`).
+                let content = if message.images.is_empty() {
+                    json!(message.content)
+                } else {
+                    let mut parts = text_block(&message.content);
+                    parts.extend(message.images.iter().map(|image| {
+                        json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": image.media_type,
+                                "data": image.data,
+                            },
+                        })
+                    }));
+                    Value::Array(parts)
+                };
+                (
+                    "user",
+                    vec![json!({
+                        "type": "tool_result",
+                        "tool_use_id": message.tool_call_id.clone().unwrap_or_default(),
+                        "content": content,
+                        "is_error": message.is_error,
+                    })],
+                )
+            }
         };
         if blocks.is_empty() {
             continue;
@@ -351,7 +371,28 @@ fn text_block(text: &str) -> Vec<Value> {
 
 /// Corpo da API Chat Completions (OpenAI e compatíveis).
 pub fn openai_body(request: &LlmRequest) -> Value {
-    let messages: Vec<Value> = request.messages.iter().map(openai_message).collect();
+    // Mensagens `tool` só aceitam texto: as imagens das ferramentas vão numa
+    // mensagem de usuário logo depois do bloco de resultados (no meio dele
+    // quebraria a sequência que a API exige após `tool_calls`).
+    let mut messages: Vec<Value> = Vec::with_capacity(request.messages.len());
+    let mut pending: Vec<Value> = Vec::new();
+    for message in &request.messages {
+        if message.role != LlmRole::Tool && !pending.is_empty() {
+            messages.push(openai_images_message(std::mem::take(&mut pending)));
+        }
+        messages.push(openai_message(message));
+        if message.role == LlmRole::Tool {
+            pending.extend(message.images.iter().map(|image| {
+                json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:{};base64,{}", image.media_type, image.data) },
+                })
+            }));
+        }
+    }
+    if !pending.is_empty() {
+        messages.push(openai_images_message(pending));
+    }
     let mut body = Map::new();
     body.insert("model".into(), json!(request.model));
     body.insert("stream".into(), json!(true));
@@ -381,6 +422,15 @@ pub fn openai_body(request: &LlmRequest) -> Value {
         );
     }
     Value::Object(body)
+}
+
+fn openai_images_message(images: Vec<Value>) -> Value {
+    let mut content = vec![json!({
+        "type": "text",
+        "text": "Imagens devolvidas pelas ferramentas acima:",
+    })];
+    content.extend(images);
+    json!({ "role": "user", "content": content })
 }
 
 fn openai_message(message: &LlmMessage) -> Value {
@@ -420,6 +470,70 @@ fn openai_message(message: &LlmMessage) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn image_round() -> LlmRequest {
+        let image = crate::LlmImage {
+            media_type: "image/png".to_owned(),
+            data: "QUJD".to_owned(),
+        };
+        LlmRequest {
+            model: "m".to_owned(),
+            messages: vec![
+                LlmMessage::user("o que há na tela?"),
+                LlmMessage::assistant(
+                    "",
+                    vec![
+                        crate::ToolUseCall {
+                            call_id: "a".to_owned(),
+                            name: "screenshot".to_owned(),
+                            input: json!({}),
+                        },
+                        crate::ToolUseCall {
+                            call_id: "b".to_owned(),
+                            name: "list_windows".to_owned(),
+                            input: json!({}),
+                        },
+                    ],
+                ),
+                LlmMessage::tool_result("a", "tela 10x10", false).with_images(vec![image]),
+                LlmMessage::tool_result("b", "0x1 Bloco de Notas", false),
+                LlmMessage::assistant("Vejo o Bloco de Notas.", Vec::new()),
+            ],
+            max_tokens: None,
+            tools: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn anthropic_puts_images_inside_the_tool_result() {
+        let body = anthropic_body(&image_round(), 1024);
+        let results = &body["messages"][2]["content"];
+        let content = &results[0]["content"];
+        assert_eq!(content[0], json!({ "type": "text", "text": "tela 10x10" }));
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+        assert_eq!(content[1]["source"]["data"], "QUJD");
+        // Resultado sem imagem continua texto simples.
+        assert_eq!(results[1]["content"], "0x1 Bloco de Notas");
+    }
+
+    #[test]
+    fn openai_sends_images_after_the_block_of_tool_results() {
+        let body = openai_body(&image_round());
+        let roles: Vec<&str> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            ["user", "assistant", "tool", "tool", "user", "assistant"]
+        );
+        let images = &body["messages"][4]["content"];
+        assert_eq!(images[1]["type"], "image_url");
+        assert_eq!(images[1]["image_url"]["url"], "data:image/png;base64,QUJD");
+    }
 
     #[test]
     fn loopback_detection() {

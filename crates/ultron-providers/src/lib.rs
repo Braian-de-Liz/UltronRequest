@@ -21,8 +21,8 @@ pub use agent::{
 pub use claude_code::{CLAUDE_CODE_ID, ClaudeCodeConfig, ClaudeCodeProvider};
 pub use http::{HttpApi, HttpLlmConfig, HttpLlmProvider, anthropic_body, openai_body};
 pub use llm::{
-    LlmError, LlmEvent, LlmEventSender, LlmEventStream, LlmMessage, LlmProvider, LlmRequest,
-    LlmResult, LlmRole, ModelCapabilities, StopReason, ToolDefinition, ToolUseCall,
+    LlmError, LlmEvent, LlmEventSender, LlmEventStream, LlmImage, LlmMessage, LlmProvider,
+    LlmRequest, LlmResult, LlmRole, ModelCapabilities, StopReason, ToolDefinition, ToolUseCall,
     llm_event_channel,
 };
 pub use sse::{SseDecoder, SseFixtureProvider, SseFormat, decode_anthropic_sse, decode_openai_sse};

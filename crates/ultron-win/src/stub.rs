@@ -1,6 +1,6 @@
 //! Fora do Windows: toda operação devolve `Unsupported`.
 
-use crate::{ErrorKind, Process, Result, StartApp, WinError, Window};
+use crate::{Capture, ErrorKind, Process, Result, StartApp, WinError, Window};
 
 fn unsupported<T>() -> Result<T> {
     Err(WinError::new(
@@ -38,5 +38,13 @@ pub fn shell_open(_target: &str, _parameters: &str) -> Result<Option<u32>> {
 }
 
 pub fn start_menu_apps() -> Result<Vec<StartApp>> {
+    unsupported()
+}
+
+pub fn capture_screen() -> Result<Capture> {
+    unsupported()
+}
+
+pub fn capture_window(_hwnd: isize) -> Result<Capture> {
     unsupported()
 }

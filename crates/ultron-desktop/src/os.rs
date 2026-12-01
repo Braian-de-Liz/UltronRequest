@@ -9,6 +9,7 @@ use serde_json::Value;
 use ultron_security::{RiskLevel, ToolRule};
 
 use crate::error::DesktopError;
+use crate::screen::{PixelLayout, Screenshot, encode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowInfo {
@@ -31,6 +32,22 @@ pub trait OsOperator: Send + Sync + std::fmt::Debug {
     fn type_text(&self, window_id: &str, text: &str) -> Result<(), DesktopError>;
     fn list_processes(&self) -> Result<Vec<ProcessInfo>, DesktopError>;
     fn launch_app(&self, app: &str, args: &[String]) -> Result<u32, DesktopError>;
+
+    /// Captura a tela inteira.
+    fn capture_screen(&self) -> Result<Screenshot, DesktopError> {
+        Err(DesktopError::Unsupported(String::from(
+            "captura de tela neste operador",
+        )))
+    }
+
+    /// Captura a área interna de uma janela. As coordenadas da imagem, vezes
+    /// `Screenshot::scale`, são as que `click_element` aceita em `"x,y"`.
+    fn capture_window(&self, window_id: &str) -> Result<(WindowInfo, Screenshot), DesktopError> {
+        let _ = window_id;
+        Err(DesktopError::Unsupported(String::from(
+            "captura de janela neste operador",
+        )))
+    }
 }
 
 /// Implementação fake determinística de `OsOperator` para testes offline.
@@ -132,7 +149,8 @@ impl OsOperator for FakeOsOperator {
             .iter()
             .find(|w| w.id == window_id)
             .ok_or_else(|| DesktopError::TargetNotFound(window_id.to_owned()))?;
-        if !win.elements.iter().any(|e| e == element_name) {
+        let is_point = crate::native_os::parse_point(element_name).is_some();
+        if !is_point && !win.elements.iter().any(|e| e == element_name) {
             return Err(DesktopError::TargetNotFound(format!(
                 "{window_id}::{element_name}"
             )));
@@ -180,6 +198,20 @@ impl OsOperator for FakeOsOperator {
             name: app.to_owned(),
         });
         Ok(pid)
+    }
+
+    /// Tela cinza de 1920x1080.
+    fn capture_screen(&self) -> Result<Screenshot, DesktopError> {
+        encode(1920, 1080, &vec![90; 1920 * 1080 * 3], PixelLayout::Rgb)
+    }
+
+    /// Janela cinza de 3000x1500 (reduzida pela metade ou mais).
+    fn capture_window(&self, window_id: &str) -> Result<(WindowInfo, Screenshot), DesktopError> {
+        // Mesma busca do operador real: id, título exato ou parte dele.
+        let window = crate::native_os::find_window(self.list_windows()?, window_id)
+            .ok_or_else(|| DesktopError::TargetNotFound(window_id.to_owned()))?;
+        let shot = encode(3000, 1500, &vec![200; 3000 * 1500 * 3], PixelLayout::Rgb)?;
+        Ok((window, shot))
     }
 }
 

@@ -12,6 +12,7 @@ ultron-memory.workspace = true
 ultron-security.workspace = true
 ultron-win.workspace = true
 chrono.workspace = true
+png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

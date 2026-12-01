@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::DesktopError;
 use crate::os::{OsOperator, ProcessInfo, WindowInfo};
+use crate::screen::{PixelLayout, Screenshot, encode, from_png};
 
 const ATSPI_CLICK: &str = include_str!("helpers/atspi_click.py");
 
@@ -426,6 +427,25 @@ impl OsOperator for NativeOsOperator {
         }
     }
 
+    fn capture_screen(&self) -> Result<Screenshot, DesktopError> {
+        if cfg!(target_os = "windows") {
+            let shot = ultron_win::capture_screen().map_err(win_error)?;
+            return encode(shot.width, shot.height, &shot.bgra, PixelLayout::Bgra);
+        }
+        capture_with_tools(None)
+    }
+
+    fn capture_window(&self, window_id: &str) -> Result<(WindowInfo, Screenshot), DesktopError> {
+        let window = self.window(window_id)?;
+        let shot = if cfg!(target_os = "windows") {
+            let shot = ultron_win::capture_window(win_hwnd(&window)?).map_err(win_error)?;
+            encode(shot.width, shot.height, &shot.bgra, PixelLayout::Bgra)?
+        } else {
+            capture_with_tools(Some(&window.id))?
+        };
+        Ok((window, shot))
+    }
+
     fn launch_app(&self, app: &str, args: &[String]) -> Result<u32, DesktopError> {
         if app.trim().is_empty() {
             return Err(DesktopError::InvalidParams {
@@ -461,6 +481,89 @@ impl OsOperator for NativeOsOperator {
             Err(e) => Err(DesktopError::TargetNotFound(format!("{app}: {e}"))),
         }
     }
+}
+
+/// Programas que capturam a tela, em ordem de preferência, cada um gravando
+/// PNG em `file`. `window` é o id do X11 (`0x…`) para capturar uma janela.
+/// No Wayland só a tela inteira (o protocolo não deixa um programa capturar
+/// a janela de outro).
+pub fn capture_commands(
+    window: Option<&str>,
+    wayland: bool,
+    file: &str,
+) -> Vec<(&'static str, Vec<String>)> {
+    let s = |v: &str| v.to_owned();
+    if cfg!(target_os = "macos") {
+        return match window {
+            Some(_) => Vec::new(),
+            None => vec![("screencapture", vec![s("-x"), s("-t"), s("png"), s(file)])],
+        };
+    }
+    match (window, wayland) {
+        (Some(_), true) => Vec::new(),
+        (Some(id), false) => vec![
+            ("import", vec![s("-window"), s(id), s(file)]),
+            ("maim", vec![s("-i"), s(id), s(file)]),
+        ],
+        (None, true) => vec![
+            ("grim", vec![s(file)]),
+            ("gnome-screenshot", vec![s("-f"), s(file)]),
+            (
+                "spectacle",
+                vec![s("-b"), s("-n"), s("-f"), s("-o"), s(file)],
+            ),
+        ],
+        (None, false) => vec![
+            ("import", vec![s("-window"), s("root"), s(file)]),
+            ("maim", vec![s(file)]),
+            ("scrot", vec![s("-o"), s(file)]),
+            ("gnome-screenshot", vec![s("-f"), s(file)]),
+        ],
+    }
+}
+
+/// Captura por um programa do sistema (Linux e macOS), via arquivo temporário.
+fn capture_with_tools(window: Option<&str>) -> Result<Screenshot, DesktopError> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    // Nome único por processo e por captura (capturas simultâneas não se
+    // misturam).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = std::env::temp_dir().join(format!("ultron-captura-{}-{n}.png", std::process::id()));
+    let path = file.to_string_lossy().into_owned();
+    let commands = capture_commands(window, wayland, &path);
+    if commands.is_empty() {
+        return Err(DesktopError::Unsupported(String::from(
+            if window.is_some() {
+                "capturar uma janela só neste sistema não dá (Wayland/macOS); capture a tela inteira"
+            } else {
+                "captura de tela neste sistema"
+            },
+        )));
+    }
+    let mut tried = Vec::new();
+    for (program, args) in &commands {
+        if !which(program) {
+            continue;
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let result =
+            run(program, &args).and_then(|_| std::fs::read(&file).map_err(DesktopError::from));
+        let _ = std::fs::remove_file(&file);
+        match result {
+            Ok(bytes) => return from_png(&bytes),
+            Err(e) => tried.push(format!("{program}: {e}")),
+        }
+    }
+    let names: Vec<&str> = commands.iter().map(|(p, _)| *p).collect();
+    Err(DesktopError::Unsupported(if tried.is_empty() {
+        format!(
+            "nenhum programa de captura instalado (instale um destes: {})",
+            names.join(", ")
+        )
+    } else {
+        format!("a captura falhou: {}", tried.join("; "))
+    }))
 }
 
 /// `"x,y"` → coordenada.
@@ -591,6 +694,24 @@ mod tests {
         command.args(["-c", "echo oi; echo erro >&2; exit 3"]);
         let (code, out, err) = run_with_timeout(command, HELPER_TIMEOUT).unwrap();
         assert_eq!((code, out.trim(), err.trim()), (Some(3), "oi", "erro"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn capture_programs_match_the_display_server() {
+        let names = |w: Option<&str>, wayland| {
+            capture_commands(w, wayland, "/tmp/x.png")
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(None, false)[0], "import");
+        assert_eq!(names(None, true)[0], "grim");
+        // Wayland não deixa capturar a janela de outro programa.
+        assert!(names(Some("0x3a00007"), true).is_empty());
+        let (program, args) = &capture_commands(Some("0x3a00007"), false, "/tmp/x.png")[0];
+        assert_eq!(*program, "import");
+        assert_eq!(args, &["-window", "0x3a00007", "/tmp/x.png"]);
     }
 
     #[test]

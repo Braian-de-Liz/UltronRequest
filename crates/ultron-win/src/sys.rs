@@ -14,10 +14,15 @@ use std::ffi::c_void;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, ClientToScreen,
+    CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
+    GetDIBits, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
+};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PW_CLIENTONLY, PrintWindow};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
@@ -52,14 +57,15 @@ use windows::Win32::UI::Shell::{
     SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL, SetCursorPos, SetForegroundWindow, ShowWindow,
-    WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PW_RENDERFULLCONTENT,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
+    SW_SHOWNORMAL, SetCursorPos, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::{ErrorKind, Process, Result, StartApp, Stroke, WinError, Window, best_match};
+use crate::{Capture, ErrorKind, Process, Result, StartApp, Stroke, WinError, Window, best_match};
 
 /// Quanto esperar a busca de um elemento (árvores grandes, como navegadores).
 const FIND_TIMEOUT: Duration = Duration::from_secs(45);
@@ -339,6 +345,222 @@ fn ensure_window(h: HWND) -> Result<()> {
             "a janela não existe mais",
         ))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Captura de tela (GDI).
+
+/// Maior lado aceito: 16k pixels cobre qualquer arranjo real de monitores e
+/// impede alocações absurdas se o sistema devolver tamanhos estranhos.
+const MAX_CAPTURE_SIDE: i32 = 16_384;
+
+/// DC de uma janela (ou da tela, com `None`), devolvido no `Drop`.
+struct WindowDc(Option<HWND>, HDC);
+
+impl WindowDc {
+    fn get(window: Option<HWND>) -> Result<Self> {
+        // SAFETY: pede o DC da janela (ou da tela); liberado no `Drop`.
+        let dc = unsafe { GetDC(window) };
+        if dc.is_invalid() {
+            return Err(failed("captura", "GetDC"));
+        }
+        Ok(Self(window, dc))
+    }
+}
+
+impl Drop for WindowDc {
+    fn drop(&mut self) {
+        // SAFETY: pareado com o `GetDC` de `get`, mesma janela e mesmo DC.
+        unsafe { ReleaseDC(self.0, self.1) };
+    }
+}
+
+/// DC em memória com um bitmap selecionado; tudo desfeito no `Drop`, na
+/// ordem certa (devolve o objeto original, apaga o bitmap, apaga o DC).
+struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    width: i32,
+    height: i32,
+}
+
+impl Canvas {
+    fn new(reference: HDC, width: i32, height: i32) -> Result<Self> {
+        // SAFETY: cria um DC em memória compatível com um DC válido.
+        let dc = unsafe { CreateCompatibleDC(Some(reference)) };
+        if dc.is_invalid() {
+            return Err(failed("captura", "CreateCompatibleDC"));
+        }
+        // SAFETY: bitmap do tamanho pedido, compatível com o mesmo DC.
+        let bitmap = unsafe { CreateCompatibleBitmap(reference, width, height) };
+        if bitmap.is_invalid() {
+            // SAFETY: o DC acabou de ser criado e não é usado depois.
+            unsafe {
+                let _ = DeleteDC(dc);
+            }
+            return Err(failed("captura", "CreateCompatibleBitmap"));
+        }
+        // SAFETY: seleciona o bitmap no DC; o anterior volta no `Drop`.
+        let previous = unsafe { SelectObject(dc, bitmap.into()) };
+        Ok(Self {
+            dc,
+            bitmap,
+            previous,
+            width,
+            height,
+        })
+    }
+
+    /// Lê os pixels como BGRA de cima para baixo.
+    fn pixels(&self) -> Result<Capture> {
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: self.width,
+                // Altura negativa: linhas de cima para baixo.
+                biHeight: -self.height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bgra = vec![0u8; self.width as usize * self.height as usize * 4];
+        // SAFETY: o bitmap não pode estar selecionado num DC durante o
+        // `GetDIBits`; devolve o objeto original ao DC (o `Drop` repete,
+        // o que é inofensivo).
+        unsafe { SelectObject(self.dc, self.previous) };
+        // SAFETY: `bgra` tem exatamente largura × altura × 4 bytes, o que um
+        // DIB de 32 bits com essas dimensões ocupa; `info` descreve esse
+        // formato.
+        let lines = unsafe {
+            GetDIBits(
+                self.dc,
+                self.bitmap,
+                0,
+                self.height as u32,
+                Some(bgra.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            )
+        };
+        if lines != self.height {
+            return Err(failed("captura", "GetDIBits"));
+        }
+        Ok(Capture {
+            width: self.width as u32,
+            height: self.height as u32,
+            bgra,
+        })
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: devolve o objeto original ao DC (repetir é inofensivo).
+        unsafe { SelectObject(self.dc, self.previous) };
+        // SAFETY: o bitmap foi criado por nós e não está mais selecionado.
+        unsafe {
+            let _ = DeleteObject(self.bitmap.into());
+        }
+        // SAFETY: o DC foi criado por nós e é apagado uma única vez.
+        unsafe {
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+fn check_size(width: i32, height: i32) -> Result<()> {
+    if width <= 0 || height <= 0 {
+        return Err(WinError::new(
+            ErrorKind::Failed,
+            "área de captura vazia (janela minimizada ou sem conteúdo)",
+        ));
+    }
+    if width > MAX_CAPTURE_SIDE || height > MAX_CAPTURE_SIDE {
+        return Err(failed(
+            "captura",
+            format!("tamanho inesperado {width}x{height}"),
+        ));
+    }
+    Ok(())
+}
+
+pub fn capture_screen() -> Result<Capture> {
+    on_thread(None, || {
+        // SAFETY: consulta de métrica do sistema, só leitura.
+        let metric = |index| unsafe { GetSystemMetrics(index) };
+        let (x, y) = (metric(SM_XVIRTUALSCREEN), metric(SM_YVIRTUALSCREEN));
+        let (width, height) = (metric(SM_CXVIRTUALSCREEN), metric(SM_CYVIRTUALSCREEN));
+        check_size(width, height)?;
+        let screen = WindowDc::get(None)?;
+        let canvas = Canvas::new(screen.1, width, height)?;
+        // SAFETY: copia da tela para o bitmap em memória, ambos válidos e
+        // do tamanho certo. `CAPTUREBLT` inclui janelas em camadas.
+        unsafe {
+            BitBlt(
+                canvas.dc,
+                0,
+                0,
+                width,
+                height,
+                Some(screen.1),
+                x,
+                y,
+                SRCCOPY | CAPTUREBLT,
+            )
+        }
+        .map_err(|e| failed("capturar a tela", e))?;
+        canvas.pixels()
+    })
+}
+
+pub fn capture_window(raw: isize) -> Result<Capture> {
+    on_thread(None, move || {
+        let h = hwnd(raw);
+        ensure_window(h)?;
+        // SAFETY: consulta só de leitura.
+        if unsafe { IsIconic(h) }.as_bool() {
+            return Err(WinError::new(
+                ErrorKind::Failed,
+                "a janela está minimizada; traga-a para a frente com focus_window antes",
+            ));
+        }
+        let mut rect = RECT::default();
+        // SAFETY: `rect` é local e válido para escrita.
+        unsafe { GetClientRect(h, &mut rect) }.map_err(|e| failed("tamanho da janela", e))?;
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        check_size(width, height)?;
+        let window = WindowDc::get(Some(h))?;
+        let canvas = Canvas::new(window.1, width, height)?;
+        // `PW_RENDERFULLCONTENT` pega também conteúdo de GPU (navegadores,
+        // apps modernos) e funciona com a janela coberta.
+        let flags = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
+        // SAFETY: desenha a janela no DC em memória, válido e do tamanho
+        // da área interna.
+        let printed = unsafe { PrintWindow(h, canvas.dc, flags) }.as_bool();
+        if !printed {
+            // Alternativa: copiar o que está visível na tela.
+            // SAFETY: mesma cópia de `capture_screen`, do DC da janela.
+            unsafe {
+                BitBlt(
+                    canvas.dc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(window.1),
+                    0,
+                    0,
+                    SRCCOPY,
+                )
+            }
+            .map_err(|e| failed("capturar a janela", e))?;
+        }
+        canvas.pixels()
+    })
 }
 
 // ---------------------------------------------------------------------------
