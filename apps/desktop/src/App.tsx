@@ -16,7 +16,6 @@ import {
 import { AgentMonitorPanel } from './components/AgentMonitorPanel';
 import { ApprovalModal } from './components/ApprovalModal';
 import { KnowledgeGraph3D } from './components/KnowledgeGraph3D';
-import { NeuralCoreScene } from './components/NeuralCoreScene';
 import { ParticleModel } from './components/ParticleModel';
 import { disintegrate } from './effects/disintegrate';
 import { DEMO_NOTICE } from './services/ultronBridge';
@@ -38,7 +37,6 @@ const CORE_PROMPTS = [
 const VIEWS: Array<{ id: ActiveView; label: string }> = [
   { id: 'hud', label: 'Núcleo' },
   { id: 'graph', label: 'Grafo' },
-  { id: 'model', label: 'Modelo' },
   { id: 'monitor', label: 'Auditoria' },
 ];
 
@@ -321,13 +319,11 @@ export function App() {
               <KnowledgeGraph3D nodes={store.graph?.nodes} edges={store.graph?.edges} />
             ))}
 
-          {store.activeView === 'model' && <ParticleModel coreState={store.coreState} />}
-
           {store.activeView === 'monitor' && <AgentMonitorPanel events={store.auditEvents} />}
 
           {store.activeView === 'hud' && (
             <div className="core-view">
-              <NeuralCoreScene
+              <ParticleModel
                 coreState={store.coreState}
                 statusLine={activeStatusLine}
                 compact={store.companionMode}

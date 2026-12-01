@@ -4,6 +4,7 @@ import { GPUComputationRenderer } from 'three/examples/jsm/misc/GPUComputationRe
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { CoreState } from '../types/ultron';
 import { coreMotion } from '../effects/particleModel/coreState';
+import { NeuralCoreScene } from './NeuralCoreScene';
 
 import {
   PARTICLE_COUNT,
@@ -50,16 +51,28 @@ const COUNT_LABEL = PARTICLE_COUNT.toLocaleString('pt-BR');
 export interface ParticleModelProps {
   /** Estado do agente: o núcleo de partículas acelera, muda de tom e pulsa com ele. */
   coreState?: CoreState;
+  /** O que o agente está fazendo agora ("Usando ferramentas…"). */
+  statusLine?: string;
+  /** Floating Companion: só as partículas, sem textos nem controles. */
+  compact?: boolean;
 }
 
-export function ParticleModel({ coreState = 'idle' }: ParticleModelProps) {
+/**
+ * Núcleo do Ultron: o agente como um modelo de partículas simulado na GPU.
+ * Em repouso alterna entre as formas; trabalhando, volta para a forma de
+ * núcleo e acelera, muda de tom e pulsa com o estado. Sem WebGL 2 (ou se a
+ * GPU recusar a simulação), mostra a cena clássica do núcleo no lugar.
+ */
+export function ParticleModel({ coreState = 'idle', statusLine, compact = false }: ParticleModelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<SceneHandle | null>(null);
   const [shape, setShape] = useState<ShapeId | 'file'>(SHAPES[0].id);
   const [auto, setAuto] = useState(true);
   const [fileName, setFileName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [supported] = useState(canCreateWebGL2);
+  const [webgl2] = useState(canCreateWebGL2);
+  const [gpuFailed, setGpuFailed] = useState(false);
+  const supported = webgl2 && !gpuFailed;
   // O laço de animação lê o estado por aqui, sem recriar a cena.
   const motionRef = useRef(coreMotion(coreState));
   motionRef.current = coreMotion(coreState);
@@ -131,9 +144,10 @@ export function ParticleModel({ coreState = 'idle' }: ParticleModelProps) {
 
     const initError = gpu.init();
     if (initError) {
-      setError(`Este dispositivo não suporta a simulação na GPU (${initError}).`);
+      // Sem simulação na GPU: a cena clássica assume.
       renderer.dispose();
       container.removeChild(renderer.domElement);
+      setGpuFailed(true);
       return;
     }
 
@@ -355,23 +369,39 @@ export function ParticleModel({ coreState = 'idle' }: ParticleModelProps) {
     }
   };
 
+  const motion = coreMotion(coreState);
+
   return (
-    <section className="particle-model" data-testid="particle-model">
-      <div ref={containerRef} className="particle-canvas" />
-
-      <header className="graph-head particle-head">
-        <div>
-          <h2>Modelo de partículas</h2>
-          <p className="particle-sub">{COUNT_LABEL} pontos simulados na GPU</p>
-          {supported && <p className="particle-sub">Passe o cursor sobre o modelo para espalhar as partículas</p>}
-          <p className={`particle-state ${busy ? 'particle-state--busy' : ''}`} data-core-state={coreState}>
-            Agente: {coreMotion(coreState).label}
-          </p>
-        </div>
-      </header>
-
+    <section
+      className={`particle-model particle-model--core ${compact ? 'particle-model--compact' : ''}`}
+      data-testid="ultron-core"
+      data-core-state={coreState}
+    >
       {supported ? (
-        <div className="particle-controls">
+        <div ref={containerRef} className="particle-canvas" />
+      ) : (
+        <NeuralCoreScene coreState={coreState} statusLine={statusLine} compact={compact} />
+      )}
+
+      {supported && !compact && (
+        <header className="graph-head particle-head">
+          <div>
+            <p
+              className={`particle-state ${busy ? 'particle-state--busy' : ''}`}
+              data-core-state={coreState}
+            >
+              {motion.label}
+            </p>
+            {busy && statusLine && <p className="particle-status">{statusLine}</p>}
+            <p className="particle-sub">
+              {COUNT_LABEL} partículas na GPU · passe o cursor para espalhar
+            </p>
+          </div>
+        </header>
+      )}
+
+      {supported && !compact && (
+        <div className="particle-controls" aria-label="Formas do núcleo">
           {SHAPES.map((s) => (
             <button
               key={s.id}
@@ -397,14 +427,9 @@ export function ParticleModel({ coreState = 'idle' }: ParticleModelProps) {
             <input type="file" accept=".glb,model/gltf-binary" onChange={loadFile} />
           </label>
         </div>
-      ) : (
-        <div className="empty-state">
-          <p className="empty-title">WebGL 2 indisponível</p>
-          <p>O modelo de partículas precisa de WebGL 2 para simular na GPU.</p>
-        </div>
       )}
 
-      {error && (
+      {error && !compact && (
         <p className="particle-error" role="alert">
           {error}
         </p>

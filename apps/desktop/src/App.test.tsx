@@ -138,13 +138,15 @@ describe('ULTRON Neural HUD (App)', () => {
     ).toBeInTheDocument();
   });
 
-  it('opens the particle model tab and explains when WebGL 2 is missing', async () => {
-    const user = userEvent.setup();
+  it('shows the particle core on the main view, with the classic scene as WebGL 2 fallback', () => {
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: 'Modelo' }));
-    expect(screen.getByTestId('particle-model')).toBeInTheDocument();
-    expect(screen.getByText('WebGL 2 indisponível')).toBeInTheDocument();
+    // Núcleo e Modelo são uma tela só.
+    expect(screen.queryByRole('button', { name: 'Modelo' })).not.toBeInTheDocument();
+    const core = screen.getByTestId('ultron-core');
+    expect(core).toHaveAttribute('data-core-state', 'idle');
+    // jsdom não tem WebGL 2: a cena clássica assume dentro do núcleo.
+    expect(core).toContainElement(screen.getByTestId('neural-core-3d'));
   });
 
   it('toggles Push-to-Talk recording state on the 3D neural core', async () => {
