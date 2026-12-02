@@ -799,3 +799,56 @@ async fn folders_added_in_settings_apply_at_once_and_secrets_stay_protected() {
     assert!(app.status().folders.extra.is_empty());
     assert!(app.remove_folder(&disco.to_string_lossy()).is_err());
 }
+
+/// Hook de uma versão anterior recusaria os argumentos novos e, por falhar
+/// fechado, bloquearia toda ferramenta. O app percebe antes e desliga o
+/// Claude Code com a instrução para recompilar, em vez de rodá-lo sem política.
+#[cfg(unix)]
+#[tokio::test]
+async fn outdated_hook_turns_claude_code_off_with_a_clear_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let old_hook = dir.path().join("ultron-hook");
+    std::fs::write(
+        &old_hook,
+        "#!/bin/sh\necho \"ultron-hook: subcomando desconhecido: $1\" >&2\nexit 2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&old_hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = AppConfig {
+        project_root: Some(dir.path().to_path_buf()),
+        antigravity: ultron_app::config::AntigravitySettings {
+            enabled: false,
+            ..Default::default()
+        },
+        ..AppConfig::default()
+    };
+    config.claude.executable = Some(fake_claude_path());
+    config.claude.hook_executable = Some(old_hook);
+    let app = UltronApp::start(config, dir.path().join("dados"))
+        .await
+        .unwrap();
+    let claude = app
+        .status()
+        .providers
+        .into_iter()
+        .find(|p| p.id == "claude-code")
+        .unwrap();
+    assert!(!claude.available);
+    assert!(claude.detail.contains("desatualizado"), "{}", claude.detail);
+    assert!(
+        claude
+            .detail
+            .contains("cargo build -p ultron-security --bin ultron-hook")
+    );
+
+    // O hook atual responde a versão certa.
+    let out = std::process::Command::new(ultron_hook_path())
+        .arg("version")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("ultron-hook {}", ultron_security::HOOK_PROTOCOL)
+    );
+}

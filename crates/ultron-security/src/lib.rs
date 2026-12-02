@@ -12,6 +12,12 @@ mod path;
 mod redact;
 mod request;
 
+/// Versão do contrato entre o app e o `ultron-hook` (argumentos aceitos).
+/// Sobe quando o app passa a mandar algo que um hook antigo recusaria; o app
+/// confere com `ultron-hook version` antes de registrar o hook.
+/// 2: `--scope`.
+pub const HOOK_PROTOCOL: u32 = 2;
+
 pub use approval::{Approval, ApprovalGrant, ApprovalStore};
 pub use audit::{AuditDecision, AuditEntry, AuditError, AuditSink, JsonlAudit};
 pub use config::{AutonomyProfile, ConfigError, PolicyConfig, RiskLevel, ToolRule};

@@ -59,11 +59,12 @@ servindo e empacotando a interface.
 ```bash
 bun --cwd apps/desktop install                     # dependências da interface (uma vez)
 
-# App desktop (Linux precisa de libwebkit2gtk-4.1-dev)
-cargo build -p ultron-security --bin ultron-hook   # política do Ultron no Claude Code
+# App desktop (Linux precisa de libwebkit2gtk-4.1-dev); o `tauri dev` já
+# recompila o `ultron-hook` (política do Ultron no Claude Code) antes de subir
 bun --cwd apps/desktop run tauri dev
 
-# Ou no navegador, com a ponte HTTP (loopback + token + origem do Vite)
+# Ou no navegador, com a ponte HTTP (loopback + token + origem do Vite);
+# aqui compile o hook antes: cargo build -p ultron-security --bin ultron-hook
 ULTRON_BRIDGE_TOKEN=$(openssl rand -hex 16) cargo run -p ultron-app --bin ultron-bridge
 bun --cwd apps/desktop run dev
 # abra http://localhost:1420/?bridge=http://127.0.0.1:1421&token=<o mesmo token>
@@ -75,7 +76,7 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 | ---- | ---------- |
 | Arquivos | O Ultron mexe em **toda a pasta pessoal** e nas pastas extras liberadas nas Configurações (ou em `extra_folders` no `config.json`, ou `ULTRON_EXTRA_FOLDERS` separado como o PATH). Vale na hora, sem reabrir, para o motor Nativo, os agentes ACP e o hook do Claude Code. Pastas de segredos ficam sempre protegidas, mesmo dentro de uma liberada: `.ssh`, credenciais de nuvem e do Windows, perfis de navegador (senhas e cookies), configurações de agentes (`.claude`, `.gemini`...) e os dados do próprio Ultron. Ler é livre; escrever pede aprovação |
 | Pasta de trabalho | Onde os agentes começam e de onde partem caminhos relativos: `ULTRON_PROJECT_ROOT`, senão a pasta pessoal. Não importa de onde o app foi aberto (pelo menu Iniciar seria a pasta do programa) |
-| Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta de trabalho, com o `ultron-hook` aplicando a política e a memória do Ultron por MCP |
+| Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta de trabalho, com o `ultron-hook` aplicando a política e a memória do Ultron por MCP. Ao abrir, o app confere a versão do hook (`ultron-hook version`): um hook desatualizado desliga o Claude Code com a instrução para recompilar, em vez de bloquear toda ferramenta |
 | Antigravity | `agy` 1.5+ no PATH (ou `ULTRON_AGY_BIN`), logado uma vez com `agy acp --login`; roda `agy acp` na pasta de trabalho. Desliga com `"antigravity": { "enabled": false }` |
 | Kiro | `ULTRON_KIRO_BIN` ou `"kiro": { "enabled": true }` com `kiro-cli` no PATH; roda `kiro-cli acp` |
 | Motor Nativo | `ANTHROPIC_API_KEY`, ou `ULTRON_NATIVE_API=ollama` + `ULTRON_NATIVE_MODEL` (+ `ULTRON_NATIVE_BASE_URL`) |

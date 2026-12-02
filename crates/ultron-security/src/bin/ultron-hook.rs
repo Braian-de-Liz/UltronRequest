@@ -91,6 +91,10 @@ impl Args {
 
         match args.next().as_deref() {
             Some("pretooluse") => {}
+            Some("version") => {
+                println!("ultron-hook {}", ultron_security::HOOK_PROTOCOL);
+                std::process::exit(0);
+            }
             Some(other) => return Err(format!("subcomando desconhecido: {other}\n{}", usage())),
             None => return Err(usage()),
         }
@@ -149,7 +153,7 @@ fn take(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, S
 
 fn usage() -> String {
     String::from(
-        "uso: ultron-hook pretooluse --policy <policy.json> --audit <audit.jsonl> \
+        "uso: ultron-hook version | ultron-hook pretooluse --policy <policy.json> --audit <audit.jsonl> \
          [--session <uuid> | env ULTRON_SESSION_ID] --root <diretório> [--scope <escopo.json>] [--provider <id>] [--project <nome>] [--timeout-ms N]",
     )
 }

@@ -301,6 +301,19 @@ impl UltronApp {
                         .filter(|p| p.is_file())
                         .or_else(sibling_hook)
                         .or_else(|| which("ultron-hook"));
+                    // Hook de outra versão recusaria os argumentos e, por
+                    // falhar fechado, bloquearia toda ferramenta do Claude.
+                    // Nesse caso o Claude Code fica desligado (rodar sem a
+                    // política do Ultron não é alternativa).
+                    let mut incompatible_hook = None;
+                    let hook = match hook.map(|h| (hook_protocol(&h), h)) {
+                        Some((Ok(()), hook)) => Some(hook),
+                        Some((Err(problem), _)) => {
+                            incompatible_hook = Some(problem);
+                            None
+                        }
+                        None => None,
+                    };
                     if let Some(hook) = hook {
                         let policy_path = data_dir.join("claude-policy.json");
                         write_claude_policy(&policy_path, config.profile)?;
@@ -381,10 +394,15 @@ impl UltronApp {
                             .iter()
                             .map(|(k, v)| (k.clone(), v.clone())),
                     );
-                    let provider = Arc::new(ClaudeCodeProvider::new(claude));
-                    let (available, detail) = match core.chat().register_agent(provider).await {
-                        Ok(_) => (true, detail.join(" · ")),
-                        Err(err) => (false, err.to_string()),
+                    let (available, detail) = match incompatible_hook {
+                        Some(problem) => (false, problem),
+                        None => {
+                            let provider = Arc::new(ClaudeCodeProvider::new(claude));
+                            match core.chat().register_agent(provider).await {
+                                Ok(_) => (true, detail.join(" · ")),
+                                Err(err) => (false, err.to_string()),
+                            }
+                        }
                     };
                     providers.push(ProviderDto {
                         id: CLAUDE_CODE_ID.to_owned(),
@@ -1069,6 +1087,33 @@ impl UltronApp {
         let core = self.inner.core.clone();
         drop(self);
         Ok(core.shutdown().await?)
+    }
+}
+
+/// Confere se o `ultron-hook` fala a mesma versão do contrato que o app.
+fn hook_protocol(hook: &Path) -> Result<(), String> {
+    let expected = format!("ultron-hook {}", ultron_security::HOOK_PROTOCOL);
+    let rebuild = "recompile com `cargo build -p ultron-security --bin ultron-hook`";
+    let mut command = std::process::Command::new(hook);
+    command
+        .arg("version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    match command.output() {
+        Ok(out) if String::from_utf8_lossy(&out.stdout).trim() == expected => Ok(()),
+        Ok(_) => Err(format!(
+            "ultron-hook desatualizado em {} (o app precisa de {expected}); {rebuild}",
+            hook.display()
+        )),
+        Err(e) => Err(format!(
+            "ultron-hook em {} não roda ({e}); {rebuild}",
+            hook.display()
+        )),
     }
 }
 

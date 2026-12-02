@@ -196,15 +196,14 @@ pub fn fake_claude_path() -> PathBuf {
     } else {
         "fake-claude"
     };
-    let path = target_debug_dir().join(name);
-    if path.is_file() {
-        return path;
-    }
-    build_fake_claude();
-    path
+    // Sempre passa pelo cargo (uma vez por processo): um binário velho em
+    // `target/` não serve, e com ele em dia o build não faz nada.
+    static BUILT: std::sync::Once = std::sync::Once::new();
+    BUILT.call_once(build_fake_claude);
+    target_debug_dir().join(name)
 }
 
-/// Caminho do binário `ultron-hook` (construído sob demanda se necessário).
+/// Caminho do binário `ultron-hook`, recompilado se o código mudou.
 pub fn ultron_hook_path() -> PathBuf {
     if let Some(path) = std::env::var_os("ULTRON_HOOK_BIN") {
         return PathBuf::from(path);
@@ -214,12 +213,10 @@ pub fn ultron_hook_path() -> PathBuf {
     } else {
         "ultron-hook"
     };
-    let path = target_debug_dir().join(name);
-    if path.is_file() {
-        return path;
-    }
-    build_binary("ultron-security", "ultron-hook");
-    path
+    // Um hook velho em `target/` recusaria os argumentos novos do app.
+    static BUILT: std::sync::Once = std::sync::Once::new();
+    BUILT.call_once(|| build_binary("ultron-security", "ultron-hook"));
+    target_debug_dir().join(name)
 }
 
 /// Lê o registro das invocações do `fake-claude` (uma por linha).
