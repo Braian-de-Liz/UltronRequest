@@ -153,7 +153,7 @@ function beam(a: THREE.Vector3, b: THREE.Vector3, radius: number, sides = 6): TH
   return g;
 }
 
-export type ShapeId = 'core' | 'transformer' | 'circuit' | 'neurons' | 'chip' | 'eye';
+export type ShapeId = 'core' | 'transformer' | 'circuit' | 'chip' | 'lock';
 export type MeshShapeId = Exclude<ShapeId, 'core'>;
 
 /** Ordem em que o modelo alterna sozinho. */
@@ -161,9 +161,8 @@ export const SHAPES: Array<{ id: ShapeId; label: string }> = [
   { id: 'core', label: 'Núcleo' },
   { id: 'transformer', label: 'Transformer' },
   { id: 'circuit', label: 'Circuito' },
-  { id: 'neurons', label: 'Neurônios' },
   { id: 'chip', label: 'Chip' },
-  { id: 'eye', label: 'Olho' },
+  { id: 'lock', label: 'Cadeado' },
 ];
 
 /**
@@ -278,60 +277,6 @@ function circuit(): THREE.BufferGeometry {
   return merge(parts);
 }
 
-/**
- * Neurônios: corpos celulares com dendritos ramificados, e axônios curvos
- * ligando cada um aos vizinhos mais próximos, com uma sinapse na ponta.
- */
-function neurons(): THREE.BufferGeometry {
-  const rand = mulberry32(29);
-  const parts: THREE.BufferGeometry[] = [];
-  const somas: THREE.Vector3[] = [];
-  while (somas.length < 13) {
-    const p = new THREE.Vector3(rand() * 2 - 1, rand() * 2 - 1, (rand() * 2 - 1) * 0.6).multiplyScalar(1.45);
-    if (somas.every((q) => q.distanceTo(p) > 0.65)) somas.push(p);
-  }
-  const jitter = (scale: number) =>
-    new THREE.Vector3(rand() - 0.5, rand() - 0.5, rand() - 0.5).multiplyScalar(scale);
-  const tube = (points: THREE.Vector3[], radius: number, t: number) =>
-    parts.push(tone(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 24, radius, 5, false), t));
-
-  for (const p of somas) {
-    // Corpo celular levemente irregular.
-    const soma = new THREE.IcosahedronGeometry(0.13, 3);
-    soma.scale(1 + rand() * 0.3, 1 + rand() * 0.3, 1 + rand() * 0.3);
-    parts.push(tone(soma.translate(p.x, p.y, p.z), 1));
-    // Dendritos curtos com um galho cada.
-    for (let k = 0; k < 4; k++) {
-      const dir = jitter(2).normalize();
-      const mid = p.clone().addScaledVector(dir, 0.22).add(jitter(0.08));
-      const tip = p.clone().addScaledVector(dir, 0.42).add(jitter(0.12));
-      tube([p, mid, tip], 0.012, 0.5);
-      const twig = mid.clone().add(jitter(0.3));
-      tube([mid, mid.clone().lerp(twig, 0.5).add(jitter(0.05)), twig], 0.008, 0.35);
-    }
-  }
-  // Axônios: cada neurônio liga aos dois vizinhos mais próximos.
-  const linked = new Set<string>();
-  somas.forEach((p, i) => {
-    const near = somas
-      .map((q, j) => ({ j, d: q.distanceTo(p) }))
-      .filter(({ j }) => j !== i)
-      .sort((x, y) => x.d - y.d)
-      .slice(0, 2);
-    for (const { j } of near) {
-      const key = [i, j].sort().join('-');
-      if (linked.has(key)) continue;
-      linked.add(key);
-      const q = somas[j];
-      const bend = p.clone().lerp(q, 0.5).add(jitter(0.5));
-      const end = q.clone().lerp(bend, 0.18); // para antes do corpo do vizinho
-      tube([p, p.clone().lerp(bend, 0.5).add(jitter(0.1)), bend, end], 0.016, 0.7);
-      parts.push(tone(new THREE.IcosahedronGeometry(0.045, 2).translate(end.x, end.y, end.z), 1));
-    }
-  });
-  return merge(parts);
-}
-
 function chip(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   parts.push(tone(new THREE.BoxGeometry(1.8, 0.14, 1.8), 0.06));
@@ -370,27 +315,28 @@ function chip(): THREE.BufferGeometry {
   return g;
 }
 
-function eye(): THREE.BufferGeometry {
+/**
+ * Cadeado: argola em arco sobre um corpo com placa frontal e fechadura. É o
+ * agente travado, esperando a sua aprovação.
+ */
+function lock(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  parts.push(tone(new THREE.TorusGeometry(1.5, 0.05, 12, 200), 0.18));
-  // Anel segmentado, como a íris mecânica de uma lente.
-  for (let i = 0; i < 10; i++) {
-    const arc = new THREE.TorusGeometry(1.18, 0.07, 10, 40, ((Math.PI * 2) / 10) * 0.72);
-    parts.push(tone(arc.rotateZ((i * Math.PI * 2) / 10), 0.85));
+  // Corpo e placa frontal em relevo.
+  parts.push(tone(new THREE.BoxGeometry(1.7, 1.3, 0.55).translate(0, -0.35, 0), 0.3));
+  parts.push(tone(new THREE.BoxGeometry(1.45, 1.05, 0.04).translate(0, -0.35, 0.29), 0.75));
+  // Argola: arco por cima mais as duas hastes que entram no corpo.
+  parts.push(tone(new THREE.TorusGeometry(0.5, 0.09, 14, 48, Math.PI).translate(0, 0.3, 0), 0.9));
+  for (const x of [-0.5, 0.5]) {
+    parts.push(tone(new THREE.CylinderGeometry(0.09, 0.09, 0.3, 14).translate(x, 0.15, 0), 0.9));
   }
-  // Íris em disco, raios e pupila saltada.
-  const iris = new THREE.CylinderGeometry(0.85, 0.85, 0.05, 96, 1);
-  parts.push(tone(iris.rotateX(Math.PI / 2), 0.1));
-  for (let i = 0; i < 36; i++) {
-    const a = (i / 36) * Math.PI * 2;
-    const p = new THREE.Vector3(Math.cos(a) * 0.42, Math.sin(a) * 0.42, 0.04);
-    const q = new THREE.Vector3(Math.cos(a) * 0.82, Math.sin(a) * 0.82, 0.04);
-    parts.push(tone(beam(p, q, 0.012, 5), 1));
-  }
-  const pupil = new THREE.SphereGeometry(0.34, 48, 32);
-  pupil.scale(1, 1, 0.55).translate(0, 0, 0.06);
-  parts.push(tone(pupil, 0.45));
-  return merge(parts);
+  // Fechadura: aro, furo redondo e fenda.
+  parts.push(tone(new THREE.TorusGeometry(0.2, 0.025, 8, 36).translate(0, -0.22, 0.31), 1));
+  parts.push(tone(new THREE.CylinderGeometry(0.14, 0.14, 0.05, 32).rotateX(Math.PI / 2).translate(0, -0.22, 0.3), 0.05));
+  parts.push(tone(new THREE.BoxGeometry(0.1, 0.4, 0.05).translate(0, -0.55, 0.3), 0.05));
+  const g = merge(parts);
+  g.rotateY(-0.35);
+  g.rotateX(0.12);
+  return g;
 }
 
 /** Formas geradas no código, para não depender de nenhum arquivo. */
@@ -398,14 +344,12 @@ export function buildShape(id: MeshShapeId): THREE.BufferGeometry {
   switch (id) {
     case 'circuit':
       return circuit();
-    case 'neurons':
-      return neurons();
     case 'transformer':
       return transformer();
     case 'chip':
       return chip();
-    case 'eye':
-      return eye();
+    case 'lock':
+      return lock();
   }
 }
 

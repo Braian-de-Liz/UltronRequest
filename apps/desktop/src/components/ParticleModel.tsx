@@ -38,8 +38,17 @@ interface SceneHandle {
   setModel: (model: SampledModel, kick?: boolean) => void;
 }
 
-/** Tempo em cada forma quando a troca automática está ligada. */
-const CYCLE_MS = 7000;
+/**
+ * Forma do modelo em cada atividade do agente. O núcleo é a forma principal
+ * (repouso); as outras aparecem enquanto o agente faz o que elas representam.
+ */
+const ACTIVITY_SHAPE: Record<CoreState, ShapeId> = {
+  idle: 'core',
+  thinking: 'transformer', // camadas de atenção: o modelo raciocinando
+  recording: 'core', // o núcleo, só que mais ativo (ritmo e pulso de coreState.ts)
+  tool_executing: 'circuit', // trabalho correndo pelas trilhas
+  approval_required: 'lock', // o agente travado, esperando a sua aprovação
+};
 
 const idle = (fn: () => void) => {
   if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(fn);
@@ -59,15 +68,17 @@ export interface ParticleModelProps {
 
 /**
  * Núcleo do Ultron: o agente como um modelo de partículas simulado na GPU.
- * Em repouso alterna entre as formas; trabalhando, volta para a forma de
- * núcleo e acelera, muda de tom e pulsa com o estado. Sem WebGL 2 (ou se a
+ * Em repouso fica na forma de núcleo; trabalhando, assume a forma da
+ * atividade (transformer, circuito, cadeado) e acelera, muda de tom e
+ * pulsa com o estado. Sem WebGL 2 (ou se a
  * GPU recusar a simulação), mostra a cena clássica do núcleo no lugar.
  */
 export function ParticleModel({ coreState = 'idle', statusLine, compact = false }: ParticleModelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<SceneHandle | null>(null);
   const [shape, setShape] = useState<ShapeId | 'file'>(SHAPES[0].id);
-  const [auto, setAuto] = useState(true);
+  const shapeRef = useRef(shape);
+  shapeRef.current = shape;
   const [fileName, setFileName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [webgl2] = useState(canCreateWebGL2);
@@ -186,6 +197,7 @@ export function ParticleModel({ coreState = 'idle', statusLine, compact = false 
         uCoreTurb: { value: motionRef.current.turbulence },
         uCoreTint: { value: new THREE.Vector3(1, 1, 1) },
         uCoreGlow: { value: 1 },
+        uFlow: { value: 0 },
         uScale: { value: 1 },
         // Cores da interface, em tons intermediários: vermelho dessaturado,
         // rosado acinzentado, grafite e um contorno rosa claro.
@@ -299,6 +311,7 @@ export function ParticleModel({ coreState = 'idle', statusLine, compact = false 
       tint.x += (motion.tint[0] - tint.x) * ease;
       tint.y += (motion.tint[1] - tint.y) * ease;
       tint.z += (motion.tint[2] - tint.z) * ease;
+      material.uniforms.uFlow.value += (motion.flow - material.uniforms.uFlow.value) * ease;
       pulseAmp += (motion.pulse - pulseAmp) * ease;
       pulsePhase += dt * motion.pulseRate;
       material.uniforms.uCoreGlow.value = 1 + pulseAmp * (0.5 + 0.5 * Math.sin(pulsePhase));
@@ -369,23 +382,22 @@ export function ParticleModel({ coreState = 'idle', statusLine, compact = false 
     handleRef.current?.setModel(sampledShape(id), true);
   };
 
-  // Troca automática: depois de cada forma, prepara a próxima em segundo
-  // plano para a transição não engasgar. Escolher uma forma reinicia a conta.
+  // Prepara as formas de atividade em segundo plano para a primeira troca
+  // não engasgar.
   useEffect(() => {
-    if (!supported || !auto || busy || shape === 'file') return;
-    const index = SHAPES.findIndex((s) => s.id === shape);
-    const next = SHAPES[(index + 1) % SHAPES.length].id;
-    idle(() => sampledShape(next));
-    const timer = window.setTimeout(() => pickShape(next), CYCLE_MS);
-    return () => window.clearTimeout(timer);
-  }, [supported, auto, busy, shape]);
+    if (!supported) return;
+    for (const id of new Set(Object.values(ACTIVITY_SHAPE))) idle(() => sampledShape(id));
+  }, [supported]);
 
-  // Agente trabalhando: o modelo volta para o Núcleo e fica nele até o
-  // agente voltar ao repouso. Um .glb aberto pelo usuário não é trocado.
+  // A forma segue a atividade: o núcleo em repouso, outra forma enquanto o
+  // agente trabalha. Uma forma escolhida à mão vale até o estado mudar; um
+  // .glb aberto pelo usuário não é trocado.
   useEffect(() => {
-    if (!supported || !busy || shape === 'core' || shape === 'file') return;
-    pickShape('core');
-  }, [supported, busy, shape]);
+    const current = shapeRef.current;
+    const target = ACTIVITY_SHAPE[coreState];
+    if (!supported || current === 'file' || current === target) return;
+    pickShape(target);
+  }, [supported, coreState]);
 
   const loadFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -449,15 +461,6 @@ export function ParticleModel({ coreState = 'idle', statusLine, compact = false 
               {s.label}
             </button>
           ))}
-          <button
-            type="button"
-            className="chip chip--toggle"
-            aria-pressed={auto}
-            onClick={() => setAuto((on) => !on)}
-            title={auto ? 'Parar a troca automática' : 'Voltar a trocar de forma sozinho'}
-          >
-            {auto ? 'Pausar' : 'Alternar sozinho'}
-          </button>
           <label className={`chip chip--file ${shape === 'file' ? 'chip--active' : ''}`}>
             {fileName ?? 'Abrir .glb'}
             <input type="file" accept=".glb,model/gltf-binary" onChange={loadFile} />

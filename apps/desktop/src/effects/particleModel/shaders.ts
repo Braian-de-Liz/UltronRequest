@@ -208,6 +208,7 @@ export const POINTS_VERTEX = /* glsl */ `
   uniform float uCoreMix;
   uniform vec3 uCoreTint;
   uniform float uCoreGlow;
+  uniform float uFlow;
   uniform vec3 uBase;
   uniform vec3 uShadow;
   uniform vec3 uMid;
@@ -263,13 +264,28 @@ export const POINTS_VERTEX = /* glsl */ `
       : mix(uMid, uBase, (aTone - 0.6) / 0.4);
     vec3 shape = body * (0.4 + 0.85 * diffuse) + uHot * rim * (0.14 + 0.3 * aTone);
 
+    // Informação passando pela estrutura: frentes de onda sobem pelas camadas
+    // (inclinadas pela posição lateral, como se seguissem as ligações) e
+    // acendem as partículas por onde passam.
+    float pulse = 0.0;
+    if (uFlow > 0.001 && uProcedural < 0.5) {
+      float h = goal.y / ${f(1.7)} * 0.5 + 0.5 + goal.x * 0.05;
+      float ph = uTime * 0.16;
+      for (int k = 0; k < 3; k++) {
+        float d = h - fract(ph + float(k) / 3.0) * 1.5 + 0.25;
+        pulse += exp(-d * d * 60.0);
+      }
+      pulse = min(pulse, 1.0) * uFlow * (0.35 + 0.65 * aTone);
+      shape = mix(shape, vec3(1.0, 0.62, 0.55), pulse);
+    }
+
     vec3 base = mix(shape, core, uCoreMix);
     // Deslocadas pelo cursor, as partículas ficam brancas e quentes.
     vColor = mix(base, vec3(1.0, 0.86, 0.82), smoothstep(0.08, 0.85, disp));
 
     vec4 mv = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mv;
-    float size = uSize * (0.75 + 0.5 * target.w) * (1.0 + disp * 0.8);
+    float size = uSize * (0.75 + 0.5 * target.w) * (1.0 + disp * 0.8 + pulse * 0.9);
     // Poeira do núcleo menor, para não competir com as fitas.
     if (uProcedural > 0.5 && kind > 3.5) size *= 0.65;
     gl_PointSize = size * uScale / max(0.001, -mv.z);
