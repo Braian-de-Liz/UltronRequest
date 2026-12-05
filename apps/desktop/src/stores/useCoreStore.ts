@@ -116,24 +116,88 @@ export function layoutGraph(graph: GraphDto): { nodes: KnowledgeNode[]; edges: K
     .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) || a.id.localeCompare(b.id))
     .slice(0, 48);
   const groups = [...new Set(picked.map((n) => n.group))].sort();
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  const nodes: KnowledgeNode[] = picked.map((n, i) => {
-    const y = 1 - (i / Math.max(1, picked.length - 1)) * 2;
-    const r = Math.sqrt(Math.max(0, 1 - y * y));
-    const theta = golden * i + groups.indexOf(n.group) * 0.9;
-    const radius = 2.4 + (groups.indexOf(n.group) % 3) * 0.35;
-    return {
-      id: n.id,
-      label: n.label,
-      source: 'vault',
-      cluster: n.group,
-      summary: n.summary ? `${n.summary} · ${n.id}` : n.id,
-      position: [Math.cos(theta) * r * radius, y * radius * 0.8, Math.sin(theta) * r * radius],
-    };
-  });
-  const ids = new Set(nodes.map((n) => n.id));
+  const ids = new Set(picked.map((n) => n.id));
   const edges = graph.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+
+  // Orgânico, não uma casca de esfera: cada pasta nasce num ponto sorteado e as
+  // notas se acomodam por repulsão + molas dos links. Semente fixa: mesmo vault,
+  // mesmo desenho a cada abertura.
+  const rand = seededRandom(picked.length * 7919 + groups.length);
+  const centers = groups.map(() => randomInSphere(rand, 2.6));
+  const pos = picked.map((n) => {
+    const c = centers[groups.indexOf(n.group)];
+    const j = randomInSphere(rand, 1.1);
+    return [c[0] + j[0], c[1] + j[1] * 0.8, c[2] + j[2]] as [number, number, number];
+  });
+  const index = new Map(picked.map((n, i) => [n.id, i]));
+  const springs = edges.flatMap((e) => {
+    const a = index.get(e.from);
+    const b = index.get(e.to);
+    return a === undefined || b === undefined || a === b ? [] : [[a, b] as const];
+  });
+  const groupOf = picked.map((n) => groups.indexOf(n.group));
+  const force = pos.map(() => [0, 0, 0]);
+  for (let step = 0; step < 160; step++) {
+    const cool = 1 - step / 160;
+    for (const f of force) f[0] = f[1] = f[2] = 0;
+    for (let i = 0; i < pos.length; i++) {
+      for (let j = i + 1; j < pos.length; j++) {
+        const d = [pos[i][0] - pos[j][0], pos[i][1] - pos[j][1], pos[i][2] - pos[j][2]];
+        const dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + 0.05;
+        const push = 0.9 / dist2;
+        for (let k = 0; k < 3; k++) {
+          force[i][k] += d[k] * push;
+          force[j][k] -= d[k] * push;
+        }
+      }
+      const c = centers[groupOf[i]];
+      for (let k = 0; k < 3; k++) {
+        force[i][k] += (c[k] - pos[i][k]) * 0.05 - pos[i][k] * 0.02;
+      }
+    }
+    for (const [a, b] of springs) {
+      const d = [pos[b][0] - pos[a][0], pos[b][1] - pos[a][1], pos[b][2] - pos[a][2]];
+      const len = Math.hypot(d[0], d[1], d[2]) || 1;
+      const pull = ((len - 1.4) / len) * 0.12;
+      for (let k = 0; k < 3; k++) {
+        force[a][k] += d[k] * pull;
+        force[b][k] -= d[k] * pull;
+      }
+    }
+    for (let i = 0; i < pos.length; i++) {
+      for (let k = 0; k < 3; k++) pos[i][k] += Math.max(-0.4, Math.min(0.4, force[i][k])) * cool;
+    }
+  }
+  // Cabe no enquadramento da câmera sem achatar a forma.
+  const reach = Math.max(1, ...pos.map((p) => Math.hypot(p[0], p[1], p[2])));
+  const fit = Math.min(1.4, 3.6 / reach);
+
+  const nodes: KnowledgeNode[] = picked.map((n, i) => ({
+    id: n.id,
+    label: n.label,
+    source: 'vault',
+    cluster: n.group,
+    summary: n.summary ? `${n.summary} · ${n.id}` : n.id,
+    position: [pos[i][0] * fit, pos[i][1] * fit, pos[i][2] * fit],
+  }));
   return { nodes, edges };
+}
+
+function seededRandom(seed: number) {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomInSphere(rand: () => number, radius: number): [number, number, number] {
+  const theta = rand() * Math.PI * 2;
+  const phi = Math.acos(2 * rand() - 1);
+  const r = radius * Math.cbrt(rand());
+  return [r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi)];
 }
 
 export function useCoreStore(backend: Backend): UltronStore {
@@ -153,7 +217,7 @@ export function useCoreStore(backend: Backend): UltronStore {
   const [profile, setProfileState] = useState<AutonomyProfile>('assisted');
   const [notice, setNotice] = useState<string | null>(null);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
-  const [speakReplies, setSpeakReplies] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(true);
   const recording = useRef<Recording | null>(null);
   const activeRef = useRef(activeSessionId);
   activeRef.current = activeSessionId;

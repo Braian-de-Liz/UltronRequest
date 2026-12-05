@@ -198,6 +198,7 @@ export function ParticleModel({ coreState = 'idle', statusLine, compact = false 
         uCoreTint: { value: new THREE.Vector3(1, 1, 1) },
         uCoreGlow: { value: 1 },
         uFlow: { value: 0 },
+        uFlowX: { value: 0 },
         uScale: { value: 1 },
         // Cores da interface, em tons intermediários: vermelho dessaturado,
         // rosado acinzentado, grafite e um contorno rosa claro.
@@ -218,11 +219,12 @@ export function ParticleModel({ coreState = 'idle', statusLine, compact = false 
     setScale(initial.height);
 
     handleRef.current = {
-      setModel: ({ targets, normals, tones, procedural = false }, kick = false) => {
+      setModel: ({ targets, normals, tones, procedural = false, flowHorizontal = false }, kick = false) => {
         toneAttr.array.set(tones);
         toneAttr.needsUpdate = true;
         velUniforms.uProcedural.value = procedural ? 1 : 0;
         material.uniforms.uProcedural.value = procedural ? 1 : 0;
+        material.uniforms.uFlowX.value = flowHorizontal ? 1 : 0;
         if (kick) {
           velUniforms.uKick.value = 1.6;
           material.uniforms.uCalm.value = 1;

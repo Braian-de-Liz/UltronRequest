@@ -209,6 +209,7 @@ export const POINTS_VERTEX = /* glsl */ `
   uniform vec3 uCoreTint;
   uniform float uCoreGlow;
   uniform float uFlow;
+  uniform float uFlowX;
   uniform vec3 uBase;
   uniform vec3 uShadow;
   uniform vec3 uMid;
@@ -264,12 +265,15 @@ export const POINTS_VERTEX = /* glsl */ `
       : mix(uMid, uBase, (aTone - 0.6) / 0.4);
     vec3 shape = body * (0.4 + 0.85 * diffuse) + uHot * rim * (0.14 + 0.3 * aTone);
 
-    // Informação passando pela estrutura: frentes de onda sobem pelas camadas
+    // Informação passando pela estrutura: frentes de onda atravessam as camadas
     // (inclinadas pela posição lateral, como se seguissem as ligações) e
     // acendem as partículas por onde passam.
     float pulse = 0.0;
     if (uFlow > 0.001 && uProcedural < 0.5) {
-      float h = goal.y / ${f(1.7)} * 0.5 + 0.5 + goal.x * 0.05;
+      // Na horizontal a frente anda em x, inclinada pela altura da partícula.
+      float h = uFlowX > 0.5
+        ? goal.x / ${f(2.5)} * 0.5 + 0.5 + goal.y * 0.05
+        : goal.y / ${f(1.7)} * 0.5 + 0.5 + goal.x * 0.05;
       float ph = uTime * 0.16;
       for (int k = 0; k < 3; k++) {
         float d = h - fract(ph + float(k) / 3.0) * 1.5 + 0.25;

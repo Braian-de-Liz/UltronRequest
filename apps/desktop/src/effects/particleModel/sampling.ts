@@ -25,6 +25,8 @@ export interface SampledModel {
    * quadro. Usado pelo núcleo neural.
    */
   procedural?: boolean;
+  /** A onda de informação corre da esquerda para a direita, não de baixo para cima. */
+  flowHorizontal?: boolean;
 }
 
 /** PRNG determinístico, para o modelo sair igual em todo carregamento. */
@@ -41,12 +43,13 @@ export function mulberry32(seed: number): () => number {
 /**
  * Espalha `count` pontos pela superfície da geometria, com densidade
  * proporcional à área, e normaliza o resultado: centrado na origem e com raio
- * `MODEL_RADIUS`.
+ * `modelRadius`.
  */
 export function sampleGeometry(
   geometry: THREE.BufferGeometry,
   count = PARTICLE_COUNT,
   random: () => number = mulberry32(7),
+  modelRadius = MODEL_RADIUS,
 ): SampledModel {
   const mesh = new THREE.Mesh(geometry);
   const sampler = new MeshSurfaceSampler(mesh);
@@ -85,7 +88,7 @@ export function sampleGeometry(
     const dz = targets[i * 4 + 2] - center.z;
     radius = Math.max(radius, dx * dx + dy * dy + dz * dz);
   }
-  const scale = radius > 0 ? MODEL_RADIUS / Math.sqrt(radius) : 1;
+  const scale = radius > 0 ? modelRadius / Math.sqrt(radius) : 1;
   for (let i = 0; i < count; i++) {
     targets[i * 4] = (targets[i * 4] - center.x) * scale;
     targets[i * 4 + 1] = (targets[i * 4 + 1] - center.y) * scale;
@@ -166,10 +169,11 @@ export const SHAPES: Array<{ id: ShapeId; label: string }> = [
 ];
 
 /**
- * Transformer: filas de tokens empilhadas em camadas. Entre uma camada e a
+ * Transformer, na horizontal: colunas de tokens, uma por camada, da esquerda
+ * para a direita. Entre uma camada e a
  * próxima, a autoatenção liga cada token a todos os da camada de baixo, em
  * três cabeças (planos em profundidade); a espessura e o brilho de cada
- * ligação são o peso da atenção. O fluxo residual sobe reto por cada coluna,
+ * ligação são o peso da atenção. O fluxo residual segue reto por cada fila,
  * e cada camada se apoia numa placa de normalização.
  */
 function transformer(): THREE.BufferGeometry {
@@ -178,13 +182,13 @@ function transformer(): THREE.BufferGeometry {
   const layers = 4;
   const heads = [-0.38, 0, 0.38];
   const pos = (i: number, l: number) =>
-    new THREE.Vector3((i - (tokens - 1) / 2) * 0.46, (l - (layers - 1) / 2) * 0.95, 0);
+    new THREE.Vector3((l - (layers - 1) / 2) * 1.25, (i - (tokens - 1) / 2) * 0.46, 0);
   const parts: THREE.BufferGeometry[] = [];
 
   for (let l = 0; l < layers; l++) {
     // Placa de normalização da camada.
-    const y = pos(0, l).y;
-    parts.push(tone(new THREE.BoxGeometry(2.75, 0.025, 0.95).translate(0, y - 0.14, 0), 0.12));
+    const x = pos(0, l).x;
+    parts.push(tone(new THREE.BoxGeometry(0.025, 2.75, 0.95).translate(x - 0.14, 0, 0), 0.12));
     for (let i = 0; i < tokens; i++) {
       const p = pos(i, l);
       const cube = new THREE.BoxGeometry(0.2, 0.2, 0.2).translate(p.x, p.y, p.z);
@@ -213,7 +217,7 @@ function transformer(): THREE.BufferGeometry {
     }
   }
   const g = merge(parts);
-  g.rotateY(-0.5);
+  g.rotateY(-0.3);
   g.rotateX(0.18);
   return g;
 }
@@ -353,6 +357,14 @@ export function buildShape(id: MeshShapeId): THREE.BufferGeometry {
   }
 }
 
+/** O transformer é largo e baixo: ganha raio extra para ocupar a tela. */
+const SHAPE_RADIUS: Record<MeshShapeId, number> = {
+  transformer: 2.5,
+  circuit: MODEL_RADIUS,
+  chip: MODEL_RADIUS,
+  lock: MODEL_RADIUS,
+};
+
 const cache = new Map<ShapeId, SampledModel>();
 
 /** Amostra a forma uma vez só; as próximas trocas reaproveitam. */
@@ -364,7 +376,8 @@ export function sampledShape(id: ShapeId): SampledModel {
   }
   if (!model) {
     const geometry = buildShape(id as MeshShapeId);
-    model = sampleGeometry(geometry);
+    model = sampleGeometry(geometry, PARTICLE_COUNT, mulberry32(7), SHAPE_RADIUS[id as MeshShapeId]);
+    if (id === 'transformer') model.flowHorizontal = true;
     geometry.dispose();
     cache.set(id, model);
   }

@@ -205,18 +205,24 @@ export function KnowledgeGraph3D({ nodes, edges }: KnowledgeGraph3DProps = {}) {
     const sats: Sat[] = [];
     for (const node of NODES) {
       const center = mainPos.get(node.id)!;
-      const count = node.id === 'core' ? 46 : 26;
+      const count = node.id === 'core' ? 46 : 10 + Math.floor(rand() * 26);
+      // Cada nuvem é um elipsoide próprio, inclinado ao acaso, em vez de uma bola.
+      const stretch = new THREE.Vector3(0.6 + rand() * 0.9, 0.5 + rand() * 0.8, 0.6 + rand() * 0.9);
+      const tilt = new THREE.Euler(rand() * Math.PI, rand() * Math.PI, rand() * Math.PI);
       for (let i = 0; i < count; i++) {
-        const r = 0.35 + Math.pow(rand(), 0.7) * (node.id === 'core' ? 1.25 : 0.95);
+        const r = 0.25 + Math.pow(rand(), 1.4) * (node.id === 'core' ? 1.4 : 1.15);
         const theta = rand() * Math.PI * 2;
         const phi = Math.acos(2 * rand() - 1);
+        const offset = new THREE.Vector3(
+          r * Math.sin(phi) * Math.cos(theta),
+          r * Math.sin(phi) * Math.sin(theta),
+          r * Math.cos(phi),
+        )
+          .multiply(stretch)
+          .applyEuler(tilt);
         sats.push({
           parent: node.id,
-          base: new THREE.Vector3(
-            center.x + r * Math.sin(phi) * Math.cos(theta),
-            center.y + r * Math.sin(phi) * Math.sin(theta),
-            center.z + r * Math.cos(phi),
-          ),
+          base: center.clone().add(offset),
           phase: rand() * Math.PI * 2,
           amp: 0.03 + rand() * 0.07,
         });
