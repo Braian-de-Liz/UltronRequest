@@ -47,9 +47,10 @@ pub fn acp_tool(kind: &str) -> String {
     format!("acp_{kind}")
 }
 
-/// Regras padrão, no mesmo espírito das do Claude Code: ler e procurar são
-/// consulta; trocar de modo e buscar na web são L1; mudar arquivos e rodar
-/// comandos pedem aprovação; o que o agente não classifica também.
+/// O agente ACP é só o provedor: as ferramentas próprias dele que mexem na
+/// máquina (`read`, `search`, `edit`, `delete`, `move`, `execute`, `other`)
+/// não têm regra e são negadas; quem age é o Ultron, pelo MCP. Ficam pensar,
+/// trocar de modo e buscar na web, que não tocam o computador.
 pub fn acp_tool_rules() -> Vec<ToolRule> {
     let rule = |kind: &str, risk: RiskLevel| ToolRule {
         tool: acp_tool(kind),
@@ -57,17 +58,30 @@ pub fn acp_tool_rules() -> Vec<ToolRule> {
         external_effect: false,
     };
     vec![
-        rule("read", RiskLevel::L0),
-        rule("search", RiskLevel::L0),
         rule("think", RiskLevel::L0),
         rule("switch_mode", RiskLevel::L1),
         rule("fetch", RiskLevel::L1),
-        rule("edit", RiskLevel::L2),
-        rule("delete", RiskLevel::L2),
-        rule("move", RiskLevel::L2),
-        rule("execute", RiskLevel::L2),
-        rule("other", RiskLevel::L2),
     ]
+}
+
+/// Tipos que nunca são ferramenta do Ultron, mesmo que o título cite o nome.
+const NATIVE_ONLY_KINDS: [&str; 4] = ["edit", "delete", "move", "execute"];
+
+/// Pedido de permissão para uma ferramenta do MCP do Ultron. Ela é decidida
+/// pelo gateway do Ultron quando chega a ele; aqui só não pergunta duas vezes.
+pub fn is_ultron_tool_call(kind: &str, title: &str) -> bool {
+    if NATIVE_ONLY_KINDS.contains(&kind) {
+        return false;
+    }
+    let title = title.trim().to_lowercase();
+    // Formatos comuns: "mcp__ultron__press_keys", "ultron/press_keys",
+    // "ultron.press_keys", "press_keys (ultron MCP Server)".
+    title.starts_with("mcp__ultron__")
+        || title.starts_with("ultron/")
+        || title.starts_with("ultron.")
+        || title.starts_with("ultron:")
+        || title.ends_with("(ultron mcp server)")
+        || title.ends_with("(ultron)")
 }
 
 /// Ponte `AcpPermissionHandler` → `PolicyEngine` + modal de aprovação.
@@ -154,6 +168,9 @@ impl<A: AuditSink + Send + 'static> AcpPermissionHandler for AcpPolicy<A> {
         let Some(session_id) = request.ultron_session_id else {
             return deny("sessão do agente sem conversa do Ultron associada");
         };
+        if is_ultron_tool_call(&request.kind, &request.title) {
+            return AcpPermissionDecision::Allow;
+        }
         let tool = acp_tool(&request.kind);
         // A entrada vai num objeto (o ACP permite qualquer valor); caminhos
         // dentro dela continuam sendo conferidos contra as pastas liberadas.
@@ -228,11 +245,34 @@ mod tests {
     }
 
     #[test]
-    fn toda_regra_tem_um_tipo_e_todo_tipo_tem_regra() {
+    fn ferramentas_proprias_do_agente_ficam_sem_regra() {
         let rules = acp_tool_rules();
-        assert_eq!(rules.len(), ACP_KINDS.len());
-        for kind in ACP_KINDS {
+        for kind in [
+            "read", "search", "edit", "delete", "move", "execute", "other",
+        ] {
+            assert!(!rules.iter().any(|r| r.tool == acp_tool(kind)), "{kind}");
+        }
+        for kind in ["think", "switch_mode", "fetch"] {
             assert!(rules.iter().any(|r| r.tool == acp_tool(kind)), "{kind}");
         }
+    }
+
+    #[test]
+    fn chamadas_ao_mcp_do_ultron_sao_reconhecidas_sem_brecha_para_terminal() {
+        assert!(is_ultron_tool_call("other", "mcp__ultron__press_keys"));
+        assert!(is_ultron_tool_call(
+            "other",
+            "press_keys (ultron MCP Server)"
+        ));
+        assert!(is_ultron_tool_call("read", "ultron/list_windows"));
+        // Terminal e edição nunca passam por aqui, mesmo citando o Ultron.
+        assert!(!is_ultron_tool_call("execute", "mcp__ultron__press_keys"));
+        assert!(!is_ultron_tool_call("edit", "ultron/write_file"));
+        // O nome no meio de um comando não basta.
+        assert!(!is_ultron_tool_call(
+            "other",
+            "rm -rf ~ # mcp__ultron__list_windows"
+        ));
+        assert!(!is_ultron_tool_call("other", "Run shell command"));
     }
 }

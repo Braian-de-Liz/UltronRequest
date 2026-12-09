@@ -7,7 +7,6 @@ use std::path::Path;
 
 use ultron_app::UltronApp;
 use ultron_app::config::{AntigravitySettings, AppConfig, ClaudeSettings, KiroSettings};
-use ultron_events::types;
 use ultron_providers::{ANTIGRAVITY_ACP_ID, KIRO_ACP_ID};
 use ultron_security::AutonomyProfile;
 use ultron_testkit::fake_acp_path;
@@ -91,65 +90,90 @@ async fn sem_o_binario_fica_indisponivel_com_o_motivo() {
 }
 
 #[tokio::test]
-async fn comando_do_agente_pede_aprovacao_no_modal_e_respeita_a_resposta() {
+async fn o_agente_e_so_o_cerebro_e_as_proprias_ferramentas_dele_ficam_desligadas() {
+    // Terminal, edição e leitura próprios do agente: negados sem perguntar,
+    // em qualquer perfil (quem age na máquina é o Ultron).
+    for kind in ["execute", "edit", "read"] {
+        let (_dir, app) = start(
+            &["--request-permission", kind],
+            AutonomyProfile::AutonomousSandbox,
+        )
+        .await;
+        let session = app.create_session("agy").await.unwrap();
+        let turn = app
+            .send(session.id, ANTIGRAVITY_ACP_ID, "faça")
+            .await
+            .unwrap();
+        assert_eq!(turn.reply, "negado:nao", "{kind}");
+        assert!(app.pending_approvals().is_empty(), "{kind}: nem pergunta");
+    }
+
+    // Citar o Ultron no título não libera o terminal.
     let (_dir, app) = start(
-        &["--request-permission", "execute"],
+        &[
+            "--request-permission",
+            "execute",
+            "--permission-title",
+            "mcp__ultron__press_keys",
+        ],
         AutonomyProfile::Assisted,
     )
     .await;
     let session = app.create_session("agy").await.unwrap();
-
-    for (approve, expected) in [(true, "permitido:uma-vez"), (false, "negado:nao")] {
-        let mut events = app.subscribe();
-        let ui = app.clone();
-        let clicker = tokio::spawn(async move {
-            loop {
-                let event = events.recv().await.unwrap();
-                if event.event_type == types::APPROVAL_REQUESTED {
-                    let pending = ui.pending_approvals();
-                    assert_eq!(pending.len(), 1);
-                    assert_eq!(pending[0].provider_id, ANTIGRAVITY_ACP_ID);
-                    assert_eq!(pending[0].tool, "acp_execute: ferramenta execute");
-                    assert!(ui.resolve_approval(pending[0].id, approve));
-                    return;
-                }
-            }
-        });
-        let turn = app
-            .send(session.id, ANTIGRAVITY_ACP_ID, "rodar testes")
-            .await
-            .unwrap();
-        clicker.await.unwrap();
-        assert_eq!(turn.reply, expected);
-    }
-
-    let audit = app.audit(50).await.unwrap();
-    assert!(
-        audit
-            .iter()
-            .any(|a| a.decision.as_deref() == Some("require_approval"))
-    );
+    let turn = app
+        .send(session.id, ANTIGRAVITY_ACP_ID, "faça")
+        .await
+        .unwrap();
+    assert_eq!(turn.reply, "negado:nao");
 }
 
 #[tokio::test]
-async fn leitura_passa_direto_e_observer_bloqueia_ate_a_aprovacao() {
-    let (_dir, app) = start(&["--request-permission", "read"], AutonomyProfile::Assisted).await;
+async fn ferramenta_do_ultron_pelo_mcp_vai_para_o_gateway_sem_perguntar_duas_vezes() {
+    let (_dir, app) = start(
+        &[
+            "--request-permission",
+            "other",
+            "--permission-title",
+            "press_keys (ultron MCP Server)",
+        ],
+        AutonomyProfile::Assisted,
+    )
+    .await;
     let session = app.create_session("agy").await.unwrap();
     let turn = app
-        .send(session.id, ANTIGRAVITY_ACP_ID, "ler")
+        .send(session.id, ANTIGRAVITY_ACP_ID, "salve")
         .await
         .unwrap();
     assert_eq!(turn.reply, "permitido:uma-vez");
     assert!(app.pending_approvals().is_empty());
+}
 
-    // O perfil troca em tempo real também para os agentes ACP.
-    let (_dir2, app) = start(&["--request-permission", "edit"], AutonomyProfile::Assisted).await;
-    app.set_profile(AutonomyProfile::Observer).unwrap();
+#[tokio::test]
+async fn o_agente_recebe_a_identidade_e_o_mcp_do_ultron() {
+    let (_dir, app) = start(&["--mcp-http"], AutonomyProfile::Assisted).await;
     let session = app.create_session("agy").await.unwrap();
-    let turn = app
-        .send(session.id, ANTIGRAVITY_ACP_ID, "editar")
+    let first = app
+        .send(session.id, ANTIGRAVITY_ACP_ID, "instrucoes")
         .await
         .unwrap();
-    assert_eq!(turn.reply, "negado:nao", "Observer nega sem perguntar");
-    assert!(app.pending_approvals().is_empty());
+    assert!(first.reply.contains("Você é o Ultron"), "{}", first.reply);
+    let mcp = app
+        .send(session.id, ANTIGRAVITY_ACP_ID, "mcp")
+        .await
+        .unwrap();
+    let servers: serde_json::Value = serde_json::from_str(&mcp.reply).unwrap();
+    assert_eq!(servers[0]["type"], "http");
+    assert_eq!(servers[0]["name"], "ultron");
+    assert!(
+        servers[0]["headers"][0]["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("Bearer ")
+    );
+    // As instruções vão só na primeira mensagem da sessão.
+    let echo = app
+        .send(session.id, ANTIGRAVITY_ACP_ID, "olá")
+        .await
+        .unwrap();
+    assert_eq!(echo.reply, "Echo: olá");
 }

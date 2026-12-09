@@ -142,20 +142,13 @@ pub fn claude_tool_rules() -> Vec<ToolRule> {
         risk,
         external_effect,
     };
+    // O Claude Code é só o provedor: as ferramentas próprias dele que mexem
+    // na máquina (Bash, Edit, Read...) não têm regra e são negadas. Ficam a
+    // web e a lista de tarefas, que não tocam o computador.
     let mut rules = vec![
-        rule("Read", RiskLevel::L0, false),
-        rule("Glob", RiskLevel::L0, false),
-        rule("Grep", RiskLevel::L0, false),
-        rule("LS", RiskLevel::L0, false),
         rule("TodoWrite", RiskLevel::L0, false),
-        rule("Task", RiskLevel::L1, false),
         rule("WebFetch", RiskLevel::L1, false),
         rule("WebSearch", RiskLevel::L1, false),
-        rule("Edit", RiskLevel::L2, false),
-        rule("MultiEdit", RiskLevel::L2, false),
-        rule("Write", RiskLevel::L2, false),
-        rule("NotebookEdit", RiskLevel::L2, false),
-        rule("Bash", RiskLevel::L2, false),
     ];
     // Ferramentas do Ultron por MCP: quem decide é o gateway do Ultron
     // (política + modal), dentro do servidor; o hook só deixa a chamada
@@ -420,6 +413,15 @@ impl UltronApp {
                     } else {
                         detail.push("sem ultron-hook: usa as permissões do próprio Claude Code");
                     }
+                    // Só o cérebro: sem as ferramentas próprias, só o MCP do
+                    // Ultron, e a identidade do Ultron.
+                    claude.extra_args.extend([
+                        String::from("--disallowedTools"),
+                        crate::gateway::CLAUDE_NATIVE_TOOLS.join(","),
+                        String::from("--append-system-prompt"),
+                        String::from(crate::gateway::PROVIDER_INSTRUCTIONS),
+                        String::from("--strict-mcp-config"),
+                    ]);
                     if let Some(mcp) = &mcp {
                         let path = data_dir.join("claude-mcp.json");
                         match write_claude_mcp_config(mcp, &path) {
@@ -512,7 +514,9 @@ impl UltronApp {
                         )
                         .with_scope(scope.clone()),
                     );
-                    let mut acp = acp.with_permission_handler(policy.clone());
+                    let mut acp = acp
+                        .with_permission_handler(policy.clone())
+                        .with_instructions(crate::gateway::PROVIDER_INSTRUCTIONS);
                     // Todas as ferramentas do Ultron, decididas pelo Ultron.
                     let tools = gateway_tools(&app_tools, gateway.clone(), turns.clone(), &id);
                     match start_mcp(core.store().clone(), &config.project_name, tools).await {

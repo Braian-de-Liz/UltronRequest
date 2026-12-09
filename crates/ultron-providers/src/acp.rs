@@ -161,6 +161,9 @@ pub struct AcpConfig {
     pub permission_handler: Option<Arc<dyn AcpPermissionHandler>>,
     /// Servidores MCP entregues ao agente (o do Ultron).
     pub mcp_servers: Vec<AcpMcpServer>,
+    /// Instruções que abrem cada sessão nova (o ACP não tem prompt de
+    /// sistema): vão antes da primeira mensagem.
+    pub instructions: Option<String>,
 }
 
 impl AcpConfig {
@@ -175,6 +178,7 @@ impl AcpConfig {
             mode: ProviderMode::Managed,
             permission_handler: None,
             mcp_servers: Vec::new(),
+            instructions: None,
         }
     }
 
@@ -211,6 +215,11 @@ impl AcpConfig {
 
     pub fn with_permission_handler(mut self, handler: Arc<dyn AcpPermissionHandler>) -> Self {
         self.permission_handler = Some(handler);
+        self
+    }
+
+    pub fn with_instructions(mut self, text: impl Into<String>) -> Self {
+        self.instructions = Some(text.into());
         self
     }
 
@@ -307,6 +316,8 @@ pub struct AcpProvider {
     transport: Mutex<Option<AcpTransport>>,
     negotiation: Mutex<Option<NegotiationReport>>,
     owners: Arc<std::sync::Mutex<HashMap<String, Uuid>>>,
+    /// Sessões que ainda não receberam as instruções.
+    unprimed: std::sync::Mutex<HashSet<String>>,
 }
 
 impl AcpProvider {
@@ -316,6 +327,24 @@ impl AcpProvider {
             transport: Mutex::new(None),
             negotiation: Mutex::new(None),
             owners: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            unprimed: std::sync::Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// Blocos do prompt: as instruções só na primeira mensagem da sessão
+    /// (numa sessão retomada elas já estão no histórico do agente).
+    fn prompt_blocks(&self, session_id: &str, text: &str) -> Value {
+        let first = self
+            .unprimed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+        match (&self.config.instructions, first) {
+            (Some(instructions), true) => json!([
+                { "type": "text", "text": instructions },
+                { "type": "text", "text": text },
+            ]),
+            _ => json!([{ "type": "text", "text": text }]),
         }
     }
 
@@ -485,6 +514,12 @@ impl AcpProvider {
                 .insert(session_id.clone(), tx);
         }
         self.bind_ultron_session(&session_id, owner);
+        if method == "session/new" {
+            self.unprimed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(session_id.clone());
+        }
         Ok(AgentSession {
             session_id,
             events: rx,
@@ -875,7 +910,7 @@ impl AgentProvider for AcpProvider {
                 "session/prompt",
                 json!({
                     "sessionId": session_id,
-                    "prompt": [{ "type": "text", "text": message.text }],
+                    "prompt": self.prompt_blocks(session_id, &message.text),
                 }),
             )
             .await?;

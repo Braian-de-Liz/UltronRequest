@@ -341,27 +341,35 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("projeto");
     std::fs::create_dir_all(&project).unwrap();
-    let allowed = dir.path().join("read-ran");
+    let allowed = dir.path().join("ultron-ran");
+    let read = dir.path().join("read-ran");
     let blocked = dir.path().join("bash-ran");
     let script = FakeClaudeScript::new()
         .init()
         .pretooluse(
             "t1",
-            "Read",
-            json!({ "file_path": "a.rs" }),
+            "mcp__ultron__list_windows",
+            json!({}),
             Some(&allowed),
             None,
         )
         .pretooluse(
             "t2",
+            "Read",
+            json!({ "file_path": "a.rs" }),
+            Some(&read),
+            None,
+        )
+        .pretooluse(
+            "t3",
             "Bash",
             json!({ "command": "rm -rf /" }),
             Some(&blocked),
             None,
         )
-        .text_delta("Li o arquivo; ")
-        .text_delta("o Bash foi barrado.")
-        .result("Li o arquivo; o Bash foi barrado.")
+        .text_delta("Vi as janelas; ")
+        .text_delta("o resto é com o Ultron.")
+        .result("Vi as janelas; o resto é com o Ultron.")
         .write(dir.path())
         .unwrap();
     let log = dir.path().join("claude.log");
@@ -397,33 +405,27 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
     let mcp_url = status.mcp.clone().unwrap();
 
     let session = app.create_session("claude").await.unwrap();
-    // O usuário nega o Bash no modal do Ultron.
-    let mut events = app.subscribe();
-    let ui = app.clone();
-    let asked = tokio::spawn(async move {
-        while let Ok(event) = events.recv().await {
-            if event.event_type == types::APPROVAL_REQUESTED {
-                let p = ui.pending_approvals();
-                assert!(ui.resolve_approval(p[0].id, false));
-                return (p[0].tool.clone(), p[0].provider_id.clone());
-            }
-        }
-        (String::new(), String::new())
-    });
     let turn = app
-        .send(session.id, "claude-code", "leia a.rs")
+        .send(session.id, "claude-code", "o que está aberto?")
         .await
         .unwrap();
-    assert_eq!(turn.reply, "Li o arquivo; o Bash foi barrado.");
+    assert_eq!(turn.reply, "Vi as janelas; o resto é com o Ultron.");
 
-    // Hook real: Read (L0) passou, Bash (L2 no Assisted) não executou.
-    assert!(allowed.exists(), "Read deveria ter passado pelo hook");
-    assert!(!blocked.exists(), "Bash nunca pode executar sem aprovação");
-    assert_eq!(
-        asked.await.unwrap(),
-        ("Bash".to_owned(), "claude-code".to_owned()),
-        "o pedido do hook chegou ao modal do Ultron"
+    // O Claude Code é só o provedor: a ferramenta do Ultron chega ao Ultron;
+    // as próprias dele (Read, Bash) são negadas sem nem perguntar.
+    assert!(
+        allowed.exists(),
+        "mcp__ultron__* passa para o gateway do Ultron"
     );
+    assert!(
+        !read.exists(),
+        "o Read próprio do Claude Code fica desligado"
+    );
+    assert!(
+        !blocked.exists(),
+        "o Bash próprio do Claude Code fica desligado"
+    );
+    assert!(app.pending_approvals().is_empty());
 
     // A auditoria do hook caiu na sessão certa do Ultron (via env).
     let audit_text = std::fs::read_to_string(data.join("policy-audit.jsonl")).unwrap();
@@ -431,7 +433,12 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
+    let decisions: Vec<&str> = entries
+        .iter()
+        .map(|e| e["decision"].as_str().unwrap())
+        .collect();
+    assert_eq!(decisions, ["allow", "deny", "deny"]);
     assert!(
         entries
             .iter()
@@ -443,6 +450,20 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
     let argv: Vec<String> = serde_json::from_value(invocations[0]["argv"].clone()).unwrap();
     assert!(argv.contains(&"--settings".to_owned()));
     assert!(argv.contains(&"--mcp-config".to_owned()));
+    assert!(argv.contains(&"--strict-mcp-config".to_owned()));
+    let disallowed = argv
+        .iter()
+        .position(|a| a == "--disallowedTools")
+        .map(|i| argv[i + 1].clone())
+        .unwrap();
+    assert!(disallowed.split(',').any(|t| t == "Bash"));
+    assert!(disallowed.split(',').any(|t| t == "Write"));
+    let prompt = argv
+        .iter()
+        .position(|a| a == "--append-system-prompt")
+        .map(|i| argv[i + 1].clone())
+        .unwrap();
+    assert!(prompt.contains("Você é o Ultron"));
 
     // O MCP do Ultron responde com o token do arquivo e recusa sem ele.
     let mcp_config: Value =
@@ -676,7 +697,7 @@ async fn acting_on_other_windows_always_requires_approval_even_in_sandbox() {
 }
 
 #[tokio::test]
-async fn claude_code_command_runs_only_after_approval_in_the_ultron_modal() {
+async fn claude_code_own_terminal_stays_off_even_in_the_autonomous_profile() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("projeto");
     std::fs::create_dir_all(&project).unwrap();
@@ -690,12 +711,13 @@ async fn claude_code_command_runs_only_after_approval_in_the_ultron_modal() {
             Some(&ran),
             None,
         )
-        .text_delta("Rodei o comando.")
-        .result("Rodei o comando.")
+        .text_delta("Não consegui rodar.")
+        .result("Não consegui rodar.")
         .write(dir.path())
         .unwrap();
     let mut config = AppConfig {
         project_root: Some(project),
+        profile: ultron_security::AutonomyProfile::AutonomousSandbox,
         // Hermético: não sobe um `agy` que exista na máquina de quem testa.
         antigravity: ultron_app::config::AntigravitySettings {
             enabled: false,
@@ -711,40 +733,19 @@ async fn claude_code_command_runs_only_after_approval_in_the_ultron_modal() {
     );
     let data = dir.path().join("dados");
     let app = UltronApp::start(config, &data).await.unwrap();
-    assert!(
-        app.status().providers[0]
-            .detail
-            .contains("aprovação pelo Ultron"),
-        "{}",
-        app.status().providers[0].detail
-    );
-    let session = app.create_session("aprovar claude").await.unwrap();
-
-    let mut events = app.subscribe();
-    let ui = app.clone();
-    let ran_check = ran.clone();
-    tokio::spawn(async move {
-        while let Ok(event) = events.recv().await {
-            if event.event_type == types::APPROVAL_REQUESTED {
-                // Antes do clique, nada executou.
-                assert!(!ran_check.exists());
-                let p = ui.pending_approvals();
-                assert_eq!(p[0].session_id, session.id);
-                assert!(ui.resolve_approval(p[0].id, true));
-            }
-        }
-    });
+    let session = app.create_session("terminal").await.unwrap();
     let turn = app.send(session.id, "claude-code", "rode").await.unwrap();
-    assert_eq!(turn.reply, "Rodei o comando.");
-    assert!(ran.exists(), "aprovado no modal, o Bash roda");
+    assert_eq!(turn.reply, "Não consegui rodar.");
+    assert!(
+        !ran.exists(),
+        "o terminal do Claude Code nunca roda no Ultron"
+    );
+    assert!(app.pending_approvals().is_empty(), "nem chega a perguntar");
 
     let audit = std::fs::read_to_string(data.join("policy-audit.jsonl")).unwrap();
     let last: Value = serde_json::from_str(audit.lines().last().unwrap()).unwrap();
-    assert_eq!(last["decision"], "allow");
-    assert!(
-        last["approval_id"].is_string(),
-        "o allow consumiu a aprovação: {last}"
-    );
+    assert_eq!(last["decision"], "deny");
+    assert_eq!(last["tool"], "Bash");
 }
 
 #[tokio::test]

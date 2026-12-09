@@ -11,8 +11,14 @@
 //! - `--request-permission <kind>`: cada prompt pede permissão para uma
 //!   ferramenta desse tipo antes de agir.
 //! - `--no-reject-option`: o pedido de permissão não oferece opção de recusa.
+//! - `--permission-title <título>`: título do pedido de permissão (padrão
+//!   `ferramenta <kind>`).
+//! - `--mcp-http`: anuncia `mcpCapabilities.http`.
 //!
-//! Prompts especiais: `cwd` responde a pasta da sessão; `espera` manda um
+//! O texto do usuário é o último bloco do prompt; blocos antes dele são
+//! instruções do cliente. Prompts especiais: `instrucoes` responde as
+//! instruções recebidas na sessão; `mcp` responde o `mcpServers` recebido;
+//! `cwd` responde a pasta da sessão; `espera` manda um
 //! pedaço e só termina quando chega `session/cancel`; `muito:<n>` manda n
 //! pedaços; `morre` encerra o processo no meio do turno.
 
@@ -25,7 +31,9 @@ struct Config {
     load_session: bool,
     auth_required: bool,
     permission_kind: Option<String>,
+    permission_title: Option<String>,
     reject_option: bool,
+    mcp_http: bool,
 }
 
 fn parse_args() -> Config {
@@ -33,7 +41,9 @@ fn parse_args() -> Config {
         load_session: true,
         auth_required: false,
         permission_kind: None,
+        permission_title: None,
         reject_option: true,
+        mcp_http: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -42,6 +52,8 @@ fn parse_args() -> Config {
             "--auth-required" => cfg.auth_required = true,
             "--request-permission" => cfg.permission_kind = args.next(),
             "--no-reject-option" => cfg.reject_option = false,
+            "--permission-title" => cfg.permission_title = args.next(),
+            "--mcp-http" => cfg.mcp_http = true,
             _ => {}
         }
     }
@@ -85,6 +97,10 @@ struct Session {
     cwd: String,
     /// (pergunta, resposta) de cada turno, reenviados no `session/load`.
     history: Vec<(String, String)>,
+    /// Blocos de instrução recebidos antes da mensagem do usuário.
+    instructions: String,
+    /// `mcpServers` recebido no `session/new`.
+    mcp: Value,
 }
 
 fn main() {
@@ -128,6 +144,7 @@ fn main() {
                         "agentCapabilities": {
                             "loadSession": cfg.load_session,
                             "promptCapabilities": { "image": false, "audio": false, "embeddedContext": false },
+                            "mcpCapabilities": { "http": cfg.mcp_http, "sse": false },
                         },
                         "authMethods": [{ "id": "fake-login", "name": "Login falso" }],
                     }),
@@ -157,6 +174,8 @@ fn main() {
                     Session {
                         cwd: cwd.to_owned(),
                         history: Vec::new(),
+                        instructions: String::new(),
+                        mcp: params.get("mcpServers").cloned().unwrap_or(Value::Null),
                     },
                 );
                 out.result(&id, json!({ "sessionId": sid }));
@@ -204,11 +223,17 @@ fn main() {
                     );
                     continue;
                 };
-                let text: String = blocks
+                let texts: Vec<&str> = blocks
                     .iter()
                     .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
                     .filter_map(|b| b.get("text").and_then(Value::as_str))
                     .collect();
+                let text: String = texts.last().copied().unwrap_or_default().to_owned();
+                if texts.len() > 1
+                    && let Some(session) = sessions.get_mut(&session_param)
+                {
+                    session.instructions = texts[..texts.len() - 1].join("\n");
+                }
                 let sid = session_param.clone();
                 let mut answer = String::new();
                 let mut say = |out: &mut Out, piece: &str| {
@@ -233,7 +258,7 @@ fn main() {
                         json!({
                             "sessionUpdate": "tool_call",
                             "toolCallId": call_id,
-                            "title": format!("ferramenta {kind}"),
+                            "title": cfg.permission_title.clone().unwrap_or_else(|| format!("ferramenta {kind}")),
                             "kind": kind,
                             "status": "pending",
                             "rawInput": { "prompt": text },
@@ -258,7 +283,7 @@ fn main() {
                             "sessionId": sid,
                             "toolCall": {
                                 "toolCallId": call_id,
-                                "title": format!("ferramenta {kind}"),
+                                "title": cfg.permission_title.clone().unwrap_or_else(|| format!("ferramenta {kind}")),
                                 "kind": kind,
                                 "rawInput": { "prompt": text },
                             },
@@ -300,6 +325,18 @@ fn main() {
                         }
                         _ => stop = "cancelled",
                     }
+                } else if text == "instrucoes" {
+                    let instructions = sessions
+                        .get(&sid)
+                        .map(|s| s.instructions.clone())
+                        .unwrap_or_default();
+                    say(&mut out, &instructions);
+                } else if text == "mcp" {
+                    let mcp = sessions
+                        .get(&sid)
+                        .map(|s| s.mcp.to_string())
+                        .unwrap_or_default();
+                    say(&mut out, &mcp);
                 } else if text == "cwd" {
                     let cwd = sessions
                         .get(&sid)
