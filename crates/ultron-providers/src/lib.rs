@@ -11,8 +11,9 @@ mod llm;
 mod sse;
 
 pub use acp::{
-    ACP_PROTOCOL_VERSION, ANTIGRAVITY_ACP_ID, AcpConfig, AcpPermissionDecision,
-    AcpPermissionHandler, AcpPermissionRequest, AcpProvider, KIRO_ACP_ID, NegotiationReport,
+    ACP_PROTOCOL_VERSION, ANTIGRAVITY_ACP_ID, AcpConfig, AcpMcpServer, AcpPermissionDecision,
+    AcpPermissionHandler, AcpPermissionRequest, AcpProvider, AcpStdioServer, KIRO_ACP_ID,
+    NegotiationReport, mcp_servers_json,
 };
 pub use agent::{
     AgentCapabilities, AgentEvent, AgentEventSender, AgentEventStream, AgentMessage, AgentProvider,

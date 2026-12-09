@@ -23,7 +23,7 @@ React + TypeScript + Three.js (`apps/desktop`) está implementada e testada com
 | `ultron-win` | Chamadas nativas do Windows para o operador de sistema (janelas, foco, teclado/mouse por `SendInput`, UI Automation, captura de tela por GDI, processos, Shell/menu Iniciar). Único crate com `unsafe`: cada bloco tem comentário `SAFETY` exigido pelo clippy; a API pública é segura e, fora do Windows, devolve "não suportado" |
 | `ultron-mcp` | MCP Server local (stdio e `LoopbackMcpServer` HTTP em loopback com autenticação Bearer obrigatória, escopo por projeto e esquemas `schemars`) e `McpClient` para servidores externos (risco padrão restritivo `L2` + `external_effect`, isolamento de queda e resistência a injeção em descrições) |
 | `ultron-testkit` | `ManualClock`, `ManualClockSleeper`, `SequentialIds`, `ScriptedAgent`, `ScriptedLlm`, `FakeTools`, `RecordingAudit`, binários `fake-claude` e `fake-acp` e roteiros de contrato |
-| `ultron-app` | Camada de aplicação sem Tauri: `UltronApp` sobe o Core com dados persistentes e registra o que existe na máquina (Claude Code com `ultron-hook` + memória via MCP, Kiro e Antigravity por ACP com aprovação pelo modal, motor Nativo com provedor HTTP e ferramentas reais), aprovação pela interface, memória do vault no contexto, operador de sistema, voz (STT/TTS por comando) e a ponte HTTP de desenvolvimento `ultron-bridge` |
+| `ultron-app` | Camada de aplicação sem Tauri: `UltronApp` sobe o Core com dados persistentes e registra o que existe na máquina (Claude Code com `ultron-hook`, Kiro e Antigravity por ACP, todos com as ferramentas do Ultron pelo gateway MCP e aprovação pelo modal, motor Nativo com provedor HTTP e ferramentas reais), aprovação pela interface, memória do vault no contexto, operador de sistema, voz (STT/TTS por comando) e a ponte HTTP de desenvolvimento `ultron-bridge` |
 | `apps/desktop` | Interface futurista React + TypeScript + **Three.js 3D** (`NeuralCoreScene` reativo ao estado do Core, `KnowledgeGraph3D` interativo para Vault + Graphify, HUD glassmorphic, chat com proveniência, Push-to-Talk, Agent & Policy Audit Monitor, modo Floating Companion e Modal de Aprovação L2+ vinculado ao hash da chamada) |
 
 Fase 2 entregue por completo: processo por turno, mapeamento de eventos do
@@ -76,13 +76,13 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 | ---- | ---------- |
 | Arquivos | O Ultron mexe em **toda a pasta pessoal** e nas pastas extras liberadas nas Configurações (ou em `extra_folders` no `config.json`, ou `ULTRON_EXTRA_FOLDERS` separado como o PATH). Vale na hora, sem reabrir, para o motor Nativo, os agentes ACP e o hook do Claude Code. Pastas de segredos ficam sempre protegidas, mesmo dentro de uma liberada: `.ssh`, credenciais de nuvem e do Windows, perfis de navegador (senhas e cookies), configurações de agentes (`.claude`, `.gemini`...) e os dados do próprio Ultron. Ler é livre; escrever pede aprovação |
 | Pasta de trabalho | Onde os agentes começam e de onde partem caminhos relativos: `ULTRON_PROJECT_ROOT`, senão a pasta pessoal. Não importa de onde o app foi aberto (pelo menu Iniciar seria a pasta do programa) |
-| Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta de trabalho, com o `ultron-hook` aplicando a política e a memória do Ultron por MCP. Ao abrir, o app confere a versão do hook (`ultron-hook version`): um hook desatualizado desliga o Claude Code com a instrução para recompilar, em vez de bloquear toda ferramenta |
+| Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta de trabalho, com o `ultron-hook` aplicando a política às ferramentas dele e todas as ferramentas do Ultron por MCP (ver *Agentes externos usam o Ultron*). Ao abrir, o app confere a versão do hook (`ultron-hook version`): um hook desatualizado desliga o Claude Code com a instrução para recompilar, em vez de bloquear toda ferramenta |
 | Antigravity | `agy` 1.5+ no PATH (ou `ULTRON_AGY_BIN`), logado uma vez com `agy acp --login`; roda `agy acp` na pasta de trabalho. Desliga com `"antigravity": { "enabled": false }` |
 | Kiro | `ULTRON_KIRO_BIN` ou `"kiro": { "enabled": true }` com `kiro-cli` no PATH; roda `kiro-cli acp` |
 | Motor Nativo | `ANTHROPIC_API_KEY`, ou `ULTRON_NATIVE_API=ollama` + `ULTRON_NATIVE_MODEL` (+ `ULTRON_NATIVE_BASE_URL`) |
 | Memória | `ULTRON_VAULT` apontando para um vault Markdown/Obsidian |
 | Voz | `whisper-cli` + `ULTRON_WHISPER_MODEL` para ouvir; `espeak-ng`/`say`/SAPI para falar (no Windows, a voz pt-BR instalada, como a Maria). **Conversa contínua**: o botão *Conversar* deixa o microfone aberto, percebe sozinho quando você termina de falar, responde falando e volta a ouvir; tocar no microfone enquanto o Ultron fala o interrompe. As respostas são faladas frase a frase enquanto chegam, sem ler marcação nem código (dá para desligar nas Configurações). Sem voz de saída no Core, a interface usa a voz do navegador. Pedidos de aprovação nunca são respondidos por voz: o Ultron avisa e espera o clique. Para falar com a voz clonada do Voice Studio, deixe o Voice Studio aberto e defina `ULTRON_TTS_CMD='["python","<repo>/resources/voice/ultron-speak.py","{text}"]'`; `ULTRON_VOICE_PROFILE` escolhe o perfil (padrão `ultron`) e `ULTRON_VOICE_URL` o endereço (padrão `http://127.0.0.1:3900`). Com o Voice Studio fechado, o script cai na voz do sistema. Num `ULTRON_TTS_CMD` próprio, a frase vem em `{text}` e também na variável `ULTRON_TTS_TEXT` |
-| Operar janelas | Linux/X11: `wmctrl`, `xdotool` e acessibilidade (`python3-pyatspi`; `ULTRON_ATSPI_PYTHON` se o Python padrão não tiver); Windows: nativo em Rust pelo crate `ultron-win` (user32, UI Automation, Shell), sem processos auxiliares — todas as janelas, inclusive diálogos; foco; clique por nome ou por `x,y`; digitação Unicode; teclas e atalhos (`press_keys`: `enter`, `ctrl+s`, `alt+tab`, `win+r`, `alt+f4`, volume e mídia); abre executáveis, programas registrados, atalhos e apps do menu Iniciar/Store; avisa quando a janela é de um programa como administrador, que o Windows não deixa controlar; macOS: System Events. Digitar, clicar e teclar sempre pedem aprovação. As mesmas ferramentas (`list_windows`, `focus_window`, `launch_app`, `type_text`, `click_element`, `press_keys`, `screenshot`, `list_processes`) chegam ao **Claude Code** pelo MCP do Ultron (`mcp__ultron__*`), com os mesmos níveis de risco aplicados pelo `ultron-hook` |
+| Operar janelas | Linux/X11: `wmctrl`, `xdotool` e acessibilidade (`python3-pyatspi`; `ULTRON_ATSPI_PYTHON` se o Python padrão não tiver); Windows: nativo em Rust pelo crate `ultron-win` (user32, UI Automation, Shell), sem processos auxiliares — todas as janelas, inclusive diálogos; foco; clique por nome ou por `x,y`; digitação Unicode; teclas e atalhos (`press_keys`: `enter`, `ctrl+s`, `alt+tab`, `win+r`, `alt+f4`, volume e mídia); abre executáveis, programas registrados, atalhos e apps do menu Iniciar/Store; avisa quando a janela é de um programa como administrador, que o Windows não deixa controlar; macOS: System Events. Digitar, clicar e teclar sempre pedem aprovação. As mesmas ferramentas (`list_windows`, `focus_window`, `launch_app`, `type_text`, `click_element`, `press_keys`, `screenshot`, `list_processes`) chegam ao Claude Code, ao Antigravity e ao Kiro pelo MCP do Ultron, decididas pelo próprio Ultron |
 | Visão de tela | Ferramenta `screenshot` do motor Nativo (L1: o perfil Observador nega): captura a tela inteira ou só uma janela e manda a imagem ao modelo, reduzida para até 1568 px no lado maior e cerca de 1,15 megapixel (PNG). Windows: nativo (GDI, `PrintWindow`), pega a janela mesmo coberta por outras; Linux/X11: `import` (ImageMagick), `maim`, `scrot` ou `gnome-screenshot`; Wayland: `grim`, `gnome-screenshot` ou `spectacle`, só a tela inteira; macOS: `screencapture`, só a tela inteira. Depois de capturar uma janela, `click_element` aceita `"x,y"` nas coordenadas da imagem e o Ultron converte para a janela real. A imagem vale só para a rodada em que foi tirada: o histórico salvo guarda um aviso, não a imagem |
 | Programas sem integração | CLIs do [CLI-Anything](https://github.com/HKUDS/CLI-Anything) (`cli-anything-<programa>`) no PATH viram ferramentas do motor Nativo; `ULTRON_CLI_ANYTHING=off` desliga. Rodar comando sempre pede aprovação |
 
@@ -115,7 +115,32 @@ Caminhos fora das pastas liberadas, ou em pastas protegidas, são negados. O Ult
 responde sempre "permitir uma vez", nunca "permitir sempre", para que cada
 chamada passe pela política. Se o agente já executa sozinho, por configuração
 própria, sem pedir permissão, essa decisão é dele: confira as permissões do
-`agy`. A memória do Ultron (MCP) ainda não é oferecida aos agentes ACP.
+`agy`.
+
+## Agentes externos usam o Ultron
+
+Claude Code, Antigravity e Kiro recebem **todas** as ferramentas do Ultron
+pelo servidor MCP dele: memória (`vault_search`, `vault_read`), operador do
+sistema (`list_windows`, `focus_window`, `launch_app`, `type_text`,
+`click_element`, `press_keys`, `screenshot`, `list_processes`), CLIs do
+CLI-Anything (`cli_list`, `cli_help`, `cli_run`), arquivos nas pastas
+liberadas (`read_file`, `list_dir`, `search_files`, `write_file`) e o
+contexto do projeto.
+
+Quem decide cada chamada é o agente do Ultron, dentro do servidor, e não o
+agente externo: a mesma política do motor Nativo (perfil de autonomia,
+níveis L0–L3, pastas protegidas), a mesma auditoria e o mesmo modal de
+aprovação, ligados à conversa em andamento. Uma chamada fora de um turno
+do Ultron é recusada. Cada agente tem o próprio servidor (porta e token em
+loopback), então a auditoria mostra quem pediu.
+
+| Agente | Como recebe |
+| ------ | ----------- |
+| Claude Code | `--mcp-config` (HTTP). O `ultron-hook` deixa `mcp__ultron__*` chegar ao Ultron sem perguntar de novo |
+| Antigravity, Kiro | `mcpServers` do `session/new`: por HTTP se o agente anuncia `mcpCapabilities.http`; senão por stdio, com `ultron-hook mcp-proxy` como ponte para o mesmo servidor |
+
+A ponte stdio é do `ultron-hook` (contrato 3): depois de atualizar,
+recompile com `cargo build -p ultron-security --bin ultron-hook`.
 
 ## Programas sem integração (CLI-Anything)
 

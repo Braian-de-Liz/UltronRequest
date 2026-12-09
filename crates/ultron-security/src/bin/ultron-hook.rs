@@ -8,6 +8,11 @@
 //! Qualquer falha (configuração, payload, auditoria, prazo) vira `deny`. O
 //! processo só sai com código 2 quando os próprios argumentos são inválidos,
 //! o que o CLI também trata como bloqueio.
+//!
+//! `ultron-hook mcp-proxy --url http://127.0.0.1:<porta>/mcp` é a ponte stdio
+//! para agentes ACP que só aceitam MCP por stdio: cada linha JSON-RPC do
+//! stdin vai por POST ao servidor MCP do Ultron (token em `ULTRON_MCP_TOKEN`)
+//! e a resposta volta numa linha do stdout. A política continua no Ultron.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -54,7 +59,16 @@ struct Args {
     timeout: Duration,
 }
 
+/// Token do servidor MCP do Ultron para a ponte `mcp-proxy`.
+const MCP_TOKEN_ENV: &str = "ULTRON_MCP_TOKEN";
+/// Uma chamada pode esperar o humano aprovar no modal.
+const MCP_PROXY_WAIT: Duration = Duration::from_secs(30 * 60);
+
 fn main() {
+    let mut raw = std::env::args().skip(1);
+    if raw.next().as_deref() == Some("mcp-proxy") {
+        std::process::exit(mcp_proxy(raw));
+    }
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(message) => {
@@ -147,13 +161,106 @@ impl Args {
     }
 }
 
+fn mcp_proxy(mut args: impl Iterator<Item = String>) -> i32 {
+    let url = match (args.next().as_deref(), args.next()) {
+        (Some("--url"), Some(url)) => url,
+        _ => {
+            eprintln!("uso: ultron-hook mcp-proxy --url http://127.0.0.1:<porta>/mcp");
+            return 2;
+        }
+    };
+    let token = std::env::var(MCP_TOKEN_ENV).unwrap_or_default();
+    let stdin = std::io::stdin();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match std::io::BufRead::read_line(&mut stdin.lock(), &mut line) {
+            Ok(0) | Err(_) => return 0,
+            Ok(_) => {}
+        }
+        let request = line.trim();
+        if request.is_empty() {
+            continue;
+        }
+        let reply = match post_json(&url, &token, request, MCP_PROXY_WAIT) {
+            Ok(Some(body)) => body,
+            Ok(None) => continue, // notificação: sem resposta
+            Err(why) => {
+                // Pedido com id recebe um erro JSON-RPC; notificação, nada.
+                let Some(id) = serde_json::from_str::<Value>(request)
+                    .ok()
+                    .and_then(|v| v.get("id").cloned())
+                else {
+                    continue;
+                };
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32603, "message": format!("Ultron indisponível: {why}") },
+                })
+                .to_string()
+            }
+        };
+        let mut stdout = std::io::stdout().lock();
+        if stdout
+            .write_all(reply.trim().as_bytes())
+            .and_then(|()| stdout.write_all(b"\n"))
+            .and_then(|()| stdout.flush())
+            .is_err()
+        {
+            return 0;
+        }
+    }
+}
+
+/// POST de uma mensagem JSON-RPC ao MCP do Ultron (só loopback). `None`
+/// quando o servidor não tem o que responder (202).
+fn post_json(url: &str, token: &str, body: &str, wait: Duration) -> Result<Option<String>, String> {
+    use std::net::{SocketAddr, TcpStream};
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| String::from("URL sem http://"))?;
+    let (host, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
+    let addr: SocketAddr = host
+        .parse()
+        .map_err(|_| String::from("endereço inválido"))?;
+    if !addr.ip().is_loopback() {
+        return Err(String::from("só loopback"));
+    }
+    let mut stream =
+        TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(wait))
+        .map_err(|e| e.to_string())?;
+    let request = format!(
+        "POST /{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|e| e.to_string())?;
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| String::from("resposta HTTP inválida"))?;
+    let status = head.split_whitespace().nth(1).unwrap_or("");
+    match status {
+        "200" if !body.trim().is_empty() => Ok(Some(body.to_owned())),
+        "200" | "202" => Ok(None),
+        other => Err(format!("HTTP {other}")),
+    }
+}
+
 fn take(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
     args.next().ok_or_else(|| format!("{flag} exige um valor"))
 }
 
 fn usage() -> String {
     String::from(
-        "uso: ultron-hook version | ultron-hook pretooluse --policy <policy.json> --audit <audit.jsonl> \
+        "uso: ultron-hook version | ultron-hook mcp-proxy --url <mcp> | ultron-hook pretooluse --policy <policy.json> --audit <audit.jsonl> \
          [--session <uuid> | env ULTRON_SESSION_ID] --root <diretório> [--scope <escopo.json>] [--provider <id>] [--project <nome>] [--timeout-ms N]",
     )
 }

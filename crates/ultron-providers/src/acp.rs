@@ -15,6 +15,9 @@
 //!   do Ultron e o modal de aprovação) sem travar a leitura; sem handler,
 //!   nega (fail-closed). Cancelar o turno responde `cancelled` aos pedidos
 //!   ainda abertos, como o protocolo exige.
+//! - `mcpServers` de `session/new`/`session/load` leva o MCP do Ultron ao
+//!   agente: por HTTP quando ele anuncia `mcpCapabilities.http`, senão por
+//!   stdio (um processo ponte que repassa ao mesmo servidor).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -86,6 +89,59 @@ pub struct NegotiationReport {
     pub degradations: Vec<String>,
     /// O agente anunciou métodos de login (pode exigir autenticação).
     pub auth_methods: Vec<String>,
+    /// O agente aceita servidores MCP por HTTP (`mcpCapabilities.http`).
+    pub mcp_http: bool,
+}
+
+/// Servidor MCP oferecido ao agente em cada sessão.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpMcpServer {
+    pub name: String,
+    pub url: String,
+    /// Cabeçalhos HTTP (ex.: `Authorization: Bearer ...`).
+    pub headers: Vec<(String, String)>,
+    /// Alternativa por stdio para agentes sem MCP por HTTP.
+    pub stdio: Option<AcpStdioServer>,
+}
+
+/// Processo que o agente sobe para falar MCP por stdio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpStdioServer {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// `mcpServers` no formato do ACP v1.
+pub fn mcp_servers_json(servers: &[AcpMcpServer], http: bool) -> Value {
+    let pairs = |list: &[(String, String)]| {
+        list.iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect::<Vec<_>>()
+    };
+    Value::Array(
+        servers
+            .iter()
+            .filter_map(|s| {
+                if http {
+                    return Some(json!({
+                        "type": "http",
+                        "name": s.name,
+                        "url": s.url,
+                        "headers": pairs(&s.headers),
+                    }));
+                }
+                s.stdio.as_ref().map(|io| {
+                    json!({
+                        "name": s.name,
+                        "command": io.command,
+                        "args": io.args,
+                        "env": pairs(&io.env),
+                    })
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Configuração de um agente ACP.
@@ -103,6 +159,8 @@ pub struct AcpConfig {
     pub login_hint: Option<String>,
     pub mode: ProviderMode,
     pub permission_handler: Option<Arc<dyn AcpPermissionHandler>>,
+    /// Servidores MCP entregues ao agente (o do Ultron).
+    pub mcp_servers: Vec<AcpMcpServer>,
 }
 
 impl AcpConfig {
@@ -116,6 +174,7 @@ impl AcpConfig {
             login_hint: None,
             mode: ProviderMode::Managed,
             permission_handler: None,
+            mcp_servers: Vec::new(),
         }
     }
 
@@ -152,6 +211,11 @@ impl AcpConfig {
 
     pub fn with_permission_handler(mut self, handler: Arc<dyn AcpPermissionHandler>) -> Self {
         self.permission_handler = Some(handler);
+        self
+    }
+
+    pub fn with_mcp_server(mut self, server: AcpMcpServer) -> Self {
+        self.mcp_servers.push(server);
         self
     }
 }
@@ -656,7 +720,7 @@ fn stop_event(result: ProviderResult<Value>) -> AgentEvent {
     }
 }
 
-fn negotiate_capabilities(result: &Value) -> NegotiationReport {
+fn negotiate_capabilities(result: &Value, offers_mcp: bool) -> NegotiationReport {
     let protocol_version = result
         .get("protocolVersion")
         .and_then(Value::as_u64)
@@ -681,8 +745,7 @@ fn negotiate_capabilities(result: &Value) -> NegotiationReport {
         image_input: flag(&["promptCapabilities", "image"]),
         tool_observation: true,
         hooks: false,
-        // O Ultron ainda não injeta o próprio MCP em agentes ACP.
-        mcp_support: false,
+        mcp_support: offers_mcp,
     };
     let mut degradations = Vec::new();
     if !caps.session_resume {
@@ -691,7 +754,11 @@ fn negotiate_capabilities(result: &Value) -> NegotiationReport {
                 .to_owned(),
         );
     }
-    degradations.push("memória do Ultron (MCP) ainda não é oferecida a agentes ACP".to_owned());
+    let mcp_http = flag(&["mcpCapabilities", "http"]);
+    if !offers_mcp {
+        degradations
+            .push("ferramentas do Ultron (MCP) não configuradas para este agente".to_owned());
+    }
     let auth_methods = result
         .get("authMethods")
         .and_then(Value::as_array)
@@ -706,6 +773,20 @@ fn negotiate_capabilities(result: &Value) -> NegotiationReport {
         capabilities: caps,
         degradations,
         auth_methods,
+        mcp_http,
+    }
+}
+
+impl AcpProvider {
+    /// O MCP do Ultron no formato que este agente aceita.
+    async fn mcp_servers(&self) -> Value {
+        let http = self
+            .negotiation
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|r| r.mcp_http);
+        mcp_servers_json(&self.config.mcp_servers, http)
     }
 }
 
@@ -745,7 +826,7 @@ impl AgentProvider for AcpProvider {
                 .await?
         };
         let result = wait(rx).await?;
-        let report = negotiate_capabilities(&result);
+        let report = negotiate_capabilities(&result, !self.config.mcp_servers.is_empty());
         if report.protocol_version != ACP_PROTOCOL_VERSION {
             return Err(ProviderError::Unavailable(format!(
                 "{} fala ACP v{}; o Ultron fala v{ACP_PROTOCOL_VERSION}",
@@ -765,7 +846,7 @@ impl AgentProvider for AcpProvider {
         let cwd = self.cwd(config.working_dir)?;
         self.open_session(
             "session/new",
-            json!({ "cwd": cwd, "mcpServers": [] }),
+            json!({ "cwd": cwd, "mcpServers": self.mcp_servers().await }),
             None,
             config.ultron_session_id,
         )
@@ -856,7 +937,7 @@ impl AgentProvider for AcpProvider {
         let cwd = self.cwd(None)?;
         self.open_session(
             "session/load",
-            json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }),
+            json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": self.mcp_servers().await }),
             Some(session_id.to_owned()),
             owner,
         )
@@ -950,18 +1031,55 @@ mod tests {
 
     #[test]
     fn capacidades_do_acp_v1() {
-        let report = negotiate_capabilities(&json!({
-            "protocolVersion": 1,
-            "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true } },
-            "authMethods": [{ "id": "google", "name": "Google" }],
-        }));
+        let report = negotiate_capabilities(
+            &json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "promptCapabilities": { "image": true },
+                    "mcpCapabilities": { "http": true },
+                },
+                "authMethods": [{ "id": "google", "name": "Google" }],
+            }),
+            true,
+        );
+        assert!(report.mcp_http);
+        assert!(report.capabilities.mcp_support);
         assert_eq!(report.protocol_version, 1);
         assert!(report.capabilities.session_resume);
         assert!(report.capabilities.image_input);
         assert_eq!(report.auth_methods, ["google"]);
 
-        let bare = negotiate_capabilities(&json!({ "protocolVersion": 1 }));
+        let bare = negotiate_capabilities(&json!({ "protocolVersion": 1 }), false);
+        assert!(!bare.mcp_http);
         assert!(!bare.capabilities.session_resume);
         assert!(bare.degradations.iter().any(|d| d.contains("loadSession")));
+    }
+
+    #[test]
+    fn mcp_do_ultron_vai_por_http_ou_por_stdio() {
+        let server = AcpMcpServer {
+            name: "ultron".into(),
+            url: "http://127.0.0.1:9/mcp".into(),
+            headers: vec![("Authorization".into(), "Bearer t".into())],
+            stdio: Some(AcpStdioServer {
+                command: PathBuf::from("/bin/ultron-hook"),
+                args: vec!["mcp-proxy".into()],
+                env: vec![("ULTRON_MCP_TOKEN".into(), "t".into())],
+            }),
+        };
+        let http = mcp_servers_json(std::slice::from_ref(&server), true);
+        assert_eq!(http[0]["type"], "http");
+        assert_eq!(http[0]["headers"][0]["value"], "Bearer t");
+        let stdio = mcp_servers_json(std::slice::from_ref(&server), false);
+        assert_eq!(stdio[0]["command"], "/bin/ultron-hook");
+        assert_eq!(stdio[0]["env"][0]["name"], "ULTRON_MCP_TOKEN");
+        assert!(stdio[0].get("type").is_none());
+
+        let http_only = AcpMcpServer {
+            stdio: None,
+            ..server
+        };
+        assert_eq!(mcp_servers_json(&[http_only], false), json!([]));
     }
 }

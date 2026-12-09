@@ -453,6 +453,45 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
         .to_owned();
     let tools = mcp_post(&mcp_url, Some(&auth)).await;
     assert!(tools.contains("project_context"), "{tools}");
+    // Todas as ferramentas do Ultron, não só a memória.
+    for tool in ["list_windows", "press_keys", "screenshot", "read_file"] {
+        assert!(tools.contains(tool), "{tool} ausente: {tools}");
+    }
+
+    // Ponte stdio (agentes ACP sem MCP por HTTP): o hook real repassa ao
+    // mesmo servidor e devolve a resposta numa linha.
+    let token = auth.trim_start_matches("Bearer ").to_owned();
+    let mut proxy = std::process::Command::new(ultron_hook_path())
+        .args(["mcp-proxy", "--url", &mcp_url])
+        .env("ULTRON_MCP_TOKEN", &token)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = proxy.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":7,"method":"tools/list"}}"#).unwrap();
+    }
+    let out = tokio::task::spawn_blocking(move || proxy.wait_with_output().unwrap())
+        .await
+        .unwrap();
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "notificação não gera resposta");
+    assert_eq!(lines[0]["id"], 7);
+    assert!(
+        lines[0]["result"]["tools"]
+            .to_string()
+            .contains("press_keys")
+    );
     let denied = mcp_post(&mcp_url, None).await;
     assert!(denied.contains("401"), "{denied}");
     #[cfg(unix)]

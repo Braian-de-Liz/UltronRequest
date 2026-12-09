@@ -2,12 +2,13 @@
 //!
 //! - Motor Nativo: `VaultContext` injeta as notas relevantes no prompt de
 //!   sistema de cada turno (`ContextProvider`).
-//! - Claude Code: o servidor MCP do Ultron, em loopback com token, expõe
-//!   `vault_search`, `vault_read` e o contexto do projeto. O app grava um
-//!   `--mcp-config` com permissão restrita para o Claude Code se conectar.
+//! - Agentes externos (Claude Code, Antigravity, Kiro): um servidor MCP do
+//!   Ultron por agente, em loopback com token, com todas as ferramentas do
+//!   gateway (`crate::gateway`). Para o Claude Code o app grava um
+//!   `--mcp-config` com permissão restrita.
 
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -15,9 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use ultron_core::ContextProvider;
-use ultron_mcp::{
-    LoopbackMcpServer, McpServer, ProjectScope, Tool, ToolError, ToolOutput, ToolSpec,
-};
+use ultron_mcp::{LoopbackMcpServer, McpServer, ProjectScope, Tool};
 use ultron_memory::VaultIndex;
 use ultron_storage::Store;
 use uuid::Uuid;
@@ -128,102 +127,12 @@ impl ContextProvider for VaultContext {
     }
 }
 
-/// `vault_search` exposto por MCP.
-pub struct McpVaultSearch(pub SharedVault);
-/// `vault_read` exposto por MCP.
-pub struct McpVaultRead(pub SharedVault);
-
-#[async_trait]
-impl Tool for McpVaultSearch {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: crate::tools::VAULT_SEARCH,
-            description: "Busca nas notas do vault do usuário (memória de longo prazo do Ultron).",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 25 },
-                },
-                "required": ["query"],
-                "additionalProperties": false,
-            }),
-            output_schema: json!({ "type": "object" }),
-        }
-    }
-
-    async fn call(&self, args: Value) -> Result<ToolOutput, ToolError> {
-        let query = args
-            .get("query")
-            .and_then(Value::as_str)
-            .filter(|q| !q.trim().is_empty())
-            .ok_or_else(|| ToolError::InvalidArguments("query é obrigatório".into()))?
-            .to_owned();
-        let limit = args
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(8)
-            .clamp(1, 25) as usize;
-        let vault = self.0.clone();
-        let hits =
-            tokio::task::spawn_blocking(move || lock(&vault).vault_search(&query, None, limit))
-                .await
-                .map_err(|e| ToolError::Failed(e.to_string()))?
-                .map_err(|e| ToolError::Failed(e.to_string()))?;
-        Ok(ToolOutput::new(json!({ "hits": hits })))
-    }
-}
-
-#[async_trait]
-impl Tool for McpVaultRead {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: crate::tools::VAULT_READ,
-            description: "Lê uma nota do vault (caminho relativo), opcionalmente só uma seção.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "note": { "type": "string" },
-                    "heading": { "type": "string" },
-                },
-                "required": ["note"],
-                "additionalProperties": false,
-            }),
-            output_schema: json!({ "type": "object" }),
-        }
-    }
-
-    async fn call(&self, args: Value) -> Result<ToolOutput, ToolError> {
-        let note = args
-            .get("note")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ToolError::InvalidArguments("note é obrigatório".into()))?
-            .to_owned();
-        let heading = args
-            .get("heading")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let vault = self.0.clone();
-        let excerpt = tokio::task::spawn_blocking(move || {
-            lock(&vault).vault_read(&note, heading.as_deref(), 64 * 1024)
-        })
-        .await
-        .map_err(|e| ToolError::Failed(e.to_string()))?
-        .map_err(|e| ToolError::NotFound(e.to_string()))?;
-        Ok(ToolOutput::new(json!({
-            "path": excerpt.path,
-            "heading": excerpt.heading,
-            "content": excerpt.content,
-            "truncated": excerpt.truncated,
-        })))
-    }
-}
-
 /// Servidor MCP em execução.
 #[derive(Debug)]
 pub struct McpHandle {
     pub addr: SocketAddr,
-    pub config_path: PathBuf,
+    pub url: String,
+    pub token: String,
     pub tools: Vec<String>,
     shutdown: watch::Sender<bool>,
 }
@@ -255,33 +164,20 @@ struct ClaudeMcpConfig {
     mcp_servers: Value,
 }
 
-/// Sobe o servidor MCP do Ultron em 127.0.0.1 (porta livre) e grava o
-/// `mcp-config.json` que o Claude Code recebe com `--mcp-config`.
+/// Sobe um servidor MCP do Ultron em 127.0.0.1 (porta livre, token próprio)
+/// com as ferramentas do gateway de um agente.
 pub async fn start_mcp(
     store: Store,
     project: &str,
-    vault: Option<SharedVault>,
-    desktop: Option<&crate::tools::AppTools>,
-    data_dir: &Path,
+    tools: Vec<Arc<dyn Tool>>,
 ) -> Result<McpHandle, String> {
     let mut allowed = vec![
         ultron_mcp::PROJECT_CONTEXT.to_owned(),
         ultron_mcp::AGENT_SESSION_STATUS.to_owned(),
     ];
-    if vault.is_some() {
-        allowed.push(crate::tools::VAULT_SEARCH.to_owned());
-        allowed.push(crate::tools::VAULT_READ.to_owned());
-    }
-    let desktop_tools = desktop
-        .map(crate::desktop_mcp::desktop_mcp_tools)
-        .unwrap_or_default();
-    allowed.extend(desktop_tools.iter().map(|t| t.spec().name.to_owned()));
+    allowed.extend(tools.iter().map(|t| t.spec().name.to_owned()));
     let mut server = McpServer::new(store, ProjectScope::new(project, allowed.clone()));
-    if let Some(vault) = vault {
-        server.register(Arc::new(McpVaultSearch(vault.clone())));
-        server.register(Arc::new(McpVaultRead(vault)));
-    }
-    for tool in desktop_tools {
+    for tool in tools {
         server.register(tool);
     }
 
@@ -295,22 +191,6 @@ pub async fn start_mcp(
     .map_err(|e| e.to_string())?;
     let addr = loopback.local_addr();
 
-    let config = ClaudeMcpConfig {
-        mcp_servers: json!({
-            "ultron": {
-                "type": "http",
-                "url": format!("http://{addr}/mcp"),
-                "headers": { "Authorization": format!("Bearer {token}") },
-            }
-        }),
-    };
-    let config_path = data_dir.join("claude-mcp.json");
-    write_private(
-        &config_path,
-        &serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("não foi possível gravar {}: {e}", config_path.display()))?;
-
     let (shutdown, rx) = watch::channel(false);
     tokio::spawn(async move {
         if let Err(err) = loopback.serve(rx).await {
@@ -319,10 +199,29 @@ pub async fn start_mcp(
     });
     Ok(McpHandle {
         addr,
-        config_path,
+        url: format!("http://{addr}/mcp"),
+        token,
         tools: allowed,
         shutdown,
     })
+}
+
+/// Grava o `--mcp-config` do Claude Code (permissão restrita: contém o token).
+pub fn write_claude_mcp_config(mcp: &McpHandle, path: &Path) -> Result<(), String> {
+    let config = ClaudeMcpConfig {
+        mcp_servers: json!({
+            "ultron": {
+                "type": "http",
+                "url": mcp.url,
+                "headers": { "Authorization": format!("Bearer {}", mcp.token) },
+            }
+        }),
+    };
+    write_private(
+        path,
+        &serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("não foi possível gravar {}: {e}", path.display()))
 }
 
 /// Grava um arquivo legível só pelo dono (contém o token do MCP).

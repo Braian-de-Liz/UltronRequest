@@ -16,8 +16,8 @@ use ultron_core::{
 use ultron_desktop::NativeOsOperator;
 use ultron_events::{Subscriber, types};
 use ultron_providers::{
-    AcpConfig, AcpProvider, CLAUDE_CODE_ID, ClaudeCodeConfig, ClaudeCodeProvider, HttpLlmConfig,
-    HttpLlmProvider,
+    AcpConfig, AcpMcpServer, AcpProvider, AcpStdioServer, CLAUDE_CODE_ID, ClaudeCodeConfig,
+    ClaudeCodeProvider, HttpLlmConfig, HttpLlmProvider,
 };
 use ultron_security::{
     AutonomyProfile, JsonlAudit, PolicyConfig, PolicyEngine, RiskLevel, ScopeHandle, ToolRule,
@@ -32,7 +32,11 @@ use crate::dto::{
     AppStatus, ApprovalDto, AuditDto, FoldersDto, GraphDto, GraphEdgeDto, GraphNodeDto, MessageDto,
     ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent, VaultStatus, VoiceStatus,
 };
-use crate::memory::{McpHandle, SharedVault, VaultContext, open_vault, start_mcp, write_private};
+use crate::gateway::{ActiveTurns, ToolGate, gateway_tools};
+use crate::memory::{
+    McpHandle, SharedVault, VaultContext, open_vault, start_mcp, write_claude_mcp_config,
+    write_private,
+};
 use crate::tools::{AppTools, default_tool_rules};
 use crate::voice::{CommandStt, CommandTts, decode_wav, detect_tts, speak_blocking};
 
@@ -97,6 +101,12 @@ struct Inner {
     cli_tools: Vec<String>,
     /// Políticas dos agentes ACP, para acompanhar a troca de perfil.
     acp_policies: Vec<AcpHandler>,
+    /// Política das ferramentas do Ultron chamadas por agentes externos.
+    gateway: Arc<ToolGate<NativeAudit>>,
+    /// Conversa em andamento de cada agente externo.
+    turns: Arc<ActiveTurns>,
+    /// Servidores MCP dos agentes ACP (vivos enquanto o app vive).
+    _agent_mcps: Vec<McpHandle>,
 }
 
 impl std::fmt::Debug for UltronApp {
@@ -147,22 +157,15 @@ pub fn claude_tool_rules() -> Vec<ToolRule> {
         rule("NotebookEdit", RiskLevel::L2, false),
         rule("Bash", RiskLevel::L2, false),
     ];
-    for tool in [
-        crate::tools::VAULT_SEARCH,
-        crate::tools::VAULT_READ,
-        ultron_mcp::PROJECT_CONTEXT,
-        ultron_mcp::AGENT_SESSION_STATUS,
-    ] {
+    // Ferramentas do Ultron por MCP: quem decide é o gateway do Ultron
+    // (política + modal), dentro do servidor; o hook só deixa a chamada
+    // chegar até ele, para não pedir aprovação duas vezes.
+    let ultron_tools = default_tool_rules().into_iter().map(|r| r.tool).chain([
+        ultron_mcp::PROJECT_CONTEXT.to_owned(),
+        ultron_mcp::AGENT_SESSION_STATUS.to_owned(),
+    ]);
+    for tool in ultron_tools {
         rules.push(rule(&format!("mcp__ultron__{tool}"), RiskLevel::L0, false));
-    }
-    // Operador do sistema por MCP: os mesmos riscos do motor Nativo.
-    for native in default_tool_rules() {
-        if crate::desktop_mcp::DESKTOP_MCP_TOOLS.contains(&native.tool.as_str()) {
-            rules.push(ToolRule {
-                tool: format!("mcp__ultron__{}", native.tool),
-                ..native
-            });
-        }
     }
     rules
 }
@@ -255,23 +258,65 @@ impl UltronApp {
             }
         };
 
-        // Operador do sistema (janelas, teclado, tela), do Nativo e do MCP.
+        // Ferramentas do Ultron: arquivos, memória, operador do sistema
+        // (janelas, teclado, tela) e CLIs do CLI-Anything. As mesmas para o
+        // motor Nativo e, pelo gateway, para os agentes externos.
         let os = Arc::new(NativeOsOperator::new());
-        let desktop_tools = AppTools::new(&root)
+        let cli_harnesses = if crate::cli_anything::enabled_by_env(
+            std::env::var(crate::cli_anything::ENV_SWITCH)
+                .ok()
+                .as_deref(),
+        ) {
+            std::env::var_os("PATH")
+                .map(|path| crate::cli_anything::discover(&path))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let cli_tools: Vec<String> = cli_harnesses.iter().map(|h| h.name.clone()).collect();
+        let mut app_tools = AppTools::new(&root)
             .with_scope(scope.clone())
-            .with_os(os.clone());
+            .with_os(os.clone())
+            .with_cli_harnesses(cli_harnesses);
+        if let Some(vault) = &vault {
+            app_tools = app_tools.with_vault(vault.clone(), None);
+        }
 
-        // MCP para agentes externos
+        // Gateway: cada chamada de agente externo às ferramentas do Ultron
+        // passa pela política do Ultron e pelo modal de aprovação.
+        let turns = Arc::new(ActiveTurns::default());
+        let gateway = Arc::new(ToolGate::new(
+            core.clone(),
+            approvals.clone(),
+            config.profile,
+            JsonlAudit::open(&data_dir.join(POLICY_AUDIT_FILE))?,
+            config.project_name.clone(),
+            root.clone(),
+            scope.clone(),
+            std::time::Duration::from_secs(APPROVAL_WAIT_SECS),
+        ));
+        let mut agent_mcps: Vec<McpHandle> = Vec::new();
+
+        // Hook do Ultron: política do Claude Code e ponte MCP por stdio.
+        // Hook de outra versão recusaria os argumentos e, por falhar fechado,
+        // bloquearia toda ferramenta: nesse caso fica de fora, com o motivo.
+        let hook_found = config
+            .claude
+            .hook_executable
+            .clone()
+            .filter(|p| p.is_file())
+            .or_else(sibling_hook)
+            .or_else(|| which("ultron-hook"));
+        let (hook_bin, incompatible_hook) = match hook_found.map(|h| (hook_protocol(&h), h)) {
+            Some((Ok(()), hook)) => (Some(hook), None),
+            Some((Err(problem), _)) => (None, Some(problem)),
+            None => (None, None),
+        };
+
+        // MCP do Claude Code
         let mcp = if config.claude.enabled && config.claude.mcp {
-            match start_mcp(
-                core.store().clone(),
-                &config.project_name,
-                vault.clone(),
-                Some(&desktop_tools),
-                &data_dir,
-            )
-            .await
-            {
+            let tools = gateway_tools(&app_tools, gateway.clone(), turns.clone(), CLAUDE_CODE_ID);
+            match start_mcp(core.store().clone(), &config.project_name, tools).await {
                 Ok(handle) => Some(handle),
                 Err(err) => {
                     tracing::warn!(%err, "MCP do Ultron não subiu");
@@ -310,27 +355,10 @@ impl UltronApp {
                         ..ClaudeCodeConfig::default()
                     };
                     let mut detail = Vec::new();
-                    let hook = config
-                        .claude
-                        .hook_executable
-                        .clone()
-                        .filter(|p| p.is_file())
-                        .or_else(sibling_hook)
-                        .or_else(|| which("ultron-hook"));
-                    // Hook de outra versão recusaria os argumentos e, por
-                    // falhar fechado, bloquearia toda ferramenta do Claude.
-                    // Nesse caso o Claude Code fica desligado (rodar sem a
-                    // política do Ultron não é alternativa).
-                    let mut incompatible_hook = None;
-                    let hook = match hook.map(|h| (hook_protocol(&h), h)) {
-                        Some((Ok(()), hook)) => Some(hook),
-                        Some((Err(problem), _)) => {
-                            incompatible_hook = Some(problem);
-                            None
-                        }
-                        None => None,
-                    };
-                    if let Some(hook) = hook {
+                    // Hook desatualizado: o Claude Code fica desligado (rodar
+                    // sem a política do Ultron não é alternativa).
+                    let incompatible_hook = incompatible_hook.clone();
+                    if let Some(hook) = hook_bin.clone() {
                         let policy_path = data_dir.join("claude-policy.json");
                         write_claude_policy(&policy_path, config.profile)?;
                         let settings = json!({
@@ -393,11 +421,15 @@ impl UltronApp {
                         detail.push("sem ultron-hook: usa as permissões do próprio Claude Code");
                     }
                     if let Some(mcp) = &mcp {
-                        claude.extra_args.push(String::from("--mcp-config"));
-                        claude
-                            .extra_args
-                            .push(mcp.config_path.to_string_lossy().into_owned());
-                        detail.push("memória e operador do sistema via MCP");
+                        let path = data_dir.join("claude-mcp.json");
+                        match write_claude_mcp_config(mcp, &path) {
+                            Ok(()) => {
+                                claude.extra_args.push(String::from("--mcp-config"));
+                                claude.extra_args.push(path.to_string_lossy().into_owned());
+                                detail.push("ferramentas do Ultron via MCP");
+                            }
+                            Err(err) => tracing::warn!(%err, "mcp-config do Claude Code"),
+                        }
                     }
                     claude.env.push((
                         String::from("ULTRON_PROJECT_ROOT"),
@@ -480,13 +512,45 @@ impl UltronApp {
                         )
                         .with_scope(scope.clone()),
                     );
-                    let provider = Arc::new(AcpProvider::new(
-                        acp.with_permission_handler(policy.clone()),
-                    ));
+                    let mut acp = acp.with_permission_handler(policy.clone());
+                    // Todas as ferramentas do Ultron, decididas pelo Ultron.
+                    let tools = gateway_tools(&app_tools, gateway.clone(), turns.clone(), &id);
+                    match start_mcp(core.store().clone(), &config.project_name, tools).await {
+                        Ok(handle) => {
+                            acp = acp.with_mcp_server(AcpMcpServer {
+                                name: String::from("ultron"),
+                                url: handle.url.clone(),
+                                headers: vec![(
+                                    String::from("Authorization"),
+                                    format!("Bearer {}", handle.token),
+                                )],
+                                stdio: hook_bin.as_ref().map(|hook| AcpStdioServer {
+                                    command: hook.clone(),
+                                    args: vec![
+                                        String::from("mcp-proxy"),
+                                        String::from("--url"),
+                                        handle.url.clone(),
+                                    ],
+                                    env: vec![(
+                                        String::from("ULTRON_MCP_TOKEN"),
+                                        handle.token.clone(),
+                                    )],
+                                }),
+                            });
+                            agent_mcps.push(handle);
+                        }
+                        Err(err) => tracing::warn!(%err, "MCP do Ultron para {id} não subiu"),
+                    }
+                    let provider = Arc::new(AcpProvider::new(acp));
                     match core.chat().register_agent(provider).await {
                         Ok(_) => {
                             acp_policies.push(policy);
-                            (true, String::from("ACP v1 · aprovação pelo Ultron"))
+                            (
+                                true,
+                                String::from(
+                                    "ACP v1 · ferramentas do Ultron via MCP · aprovação pelo Ultron",
+                                ),
+                            )
                         }
                         Err(err) => (false, err.to_string()),
                     }
@@ -504,19 +568,6 @@ impl UltronApp {
 
         // Motor Nativo
         let mut native = None;
-        // CLIs do CLI-Anything instalados no PATH (`cli-anything-<programa>`).
-        let cli_harnesses = if crate::cli_anything::enabled_by_env(
-            std::env::var(crate::cli_anything::ENV_SWITCH)
-                .ok()
-                .as_deref(),
-        ) {
-            std::env::var_os("PATH")
-                .map(|path| crate::cli_anything::discover(&path))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let cli_tools: Vec<String> = cli_harnesses.iter().map(|h| h.name.clone()).collect();
         if let Some(settings) = &config.native {
             let key = settings
                 .api_key_env
@@ -557,13 +608,7 @@ impl UltronApp {
             {
                 Err(err) => err,
                 Ok(llm) => {
-                    let mut tools = AppTools::new(&root)
-                        .with_scope(scope.clone())
-                        .with_os(os.clone())
-                        .with_cli_harnesses(cli_harnesses.clone());
-                    if let Some(vault) = &vault {
-                        tools = tools.with_vault(vault.clone(), None);
-                    }
+                    let tools = app_tools.clone();
                     let audit = JsonlAudit::open(&data_dir.join(POLICY_AUDIT_FILE))?;
                     let policy = PolicyEngine::new(
                         PolicyConfig {
@@ -666,6 +711,9 @@ impl UltronApp {
                 tts,
                 cli_tools,
                 acp_policies,
+                gateway,
+                turns,
+                _agent_mcps: agent_mcps,
             }),
         })
     }
@@ -800,6 +848,10 @@ impl UltronApp {
         if let Some(path) = &i.claude_policy {
             write_claude_policy(path, profile)?;
         }
+        i.gateway.replace_engine(
+            profile,
+            JsonlAudit::open(&i.data_dir.join(POLICY_AUDIT_FILE))?,
+        );
         for policy in &i.acp_policies {
             policy.replace_engine(
                 profile,
@@ -861,6 +913,9 @@ impl UltronApp {
                 reply: result?.reply,
             });
         }
+        // As ferramentas do Ultron chamadas pelo agente neste turno contam
+        // nesta conversa (aprovação, auditoria).
+        let _turn = self.inner.turns.begin(provider_id, session_id);
         let outcome = self
             .inner
             .core

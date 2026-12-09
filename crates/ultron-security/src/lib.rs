@@ -16,7 +16,8 @@ mod request;
 /// Sobe quando o app passa a mandar algo que um hook antigo recusaria; o app
 /// confere com `ultron-hook version` antes de registrar o hook.
 /// 2: `--scope`.
-pub const HOOK_PROTOCOL: u32 = 2;
+/// 3: `mcp-proxy` (ponte stdio → MCP do Ultron para agentes ACP).
+pub const HOOK_PROTOCOL: u32 = 3;
 
 pub use approval::{Approval, ApprovalGrant, ApprovalStore};
 pub use audit::{AuditDecision, AuditEntry, AuditError, AuditSink, JsonlAudit};
