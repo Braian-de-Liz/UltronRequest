@@ -118,20 +118,59 @@ impl std::fmt::Debug for UltronApp {
 }
 
 /// Procura um executável no PATH.
+///
+/// No Windows, só vale arquivo com extensão executável (`PATHEXT`, nessa
+/// ordem): o `npm` deixa ao lado do `claude.cmd` um script de shell sem
+/// extensão, que o Windows não roda (erro 193).
 pub fn which(program: &str) -> Option<PathBuf> {
+    let exts = executable_exts();
+    let pick = |base: &Path| -> Option<PathBuf> {
+        if exts.is_empty() {
+            return base.is_file().then(|| base.to_path_buf());
+        }
+        if has_executable_ext(base, &exts) && base.is_file() {
+            return Some(base.to_path_buf());
+        }
+        exts.iter().find_map(|ext| {
+            let mut name = base.as_os_str().to_owned();
+            name.push(ext);
+            let path = PathBuf::from(name);
+            path.is_file().then_some(path)
+        })
+    };
     let candidate = Path::new(program);
     if candidate.components().count() > 1 {
-        return candidate.is_file().then(|| candidate.to_path_buf());
+        return pick(candidate);
     }
     let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths).find_map(|dir| {
-        let plain = dir.join(program);
-        if plain.is_file() {
-            return Some(plain);
-        }
-        let exe = dir.join(format!("{program}.exe"));
-        exe.is_file().then_some(exe)
-    })
+    std::env::split_paths(&paths).find_map(|dir| pick(&dir.join(program)))
+}
+
+/// Extensões executáveis do sistema (vazio fora do Windows).
+fn executable_exts() -> Vec<String> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let raw = std::env::var("PATHEXT").unwrap_or_else(|_| String::from(".COM;.EXE;.BAT;.CMD"));
+    let exts: Vec<String> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|e| e.starts_with('.') && e.len() > 1)
+        .map(str::to_ascii_lowercase)
+        // Scripts que o CreateProcess não roda sozinho ficam de fora.
+        .filter(|e| matches!(e.as_str(), ".com" | ".exe" | ".bat" | ".cmd"))
+        .collect();
+    if exts.is_empty() {
+        vec![String::from(".exe"), String::from(".cmd")]
+    } else {
+        exts
+    }
+}
+
+fn has_executable_ext(path: &Path, exts: &[String]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| exts.iter().any(|x| x[1..].eq_ignore_ascii_case(e)))
 }
 
 /// Regras da política para as ferramentas do Claude Code, aplicadas pelo

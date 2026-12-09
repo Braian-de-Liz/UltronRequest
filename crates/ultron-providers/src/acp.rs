@@ -29,7 +29,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -365,7 +365,7 @@ impl AcpProvider {
     }
 
     fn spawn(&self) -> ProviderResult<AcpTransport> {
-        let mut cmd = Command::new(&self.config.binary);
+        let mut cmd = crate::launch::command_for(&self.config.binary);
         cmd.args(&self.config.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

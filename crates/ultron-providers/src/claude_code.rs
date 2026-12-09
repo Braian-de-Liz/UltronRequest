@@ -142,7 +142,7 @@ impl ClaudeCodeProvider {
     }
 
     fn command(&self, session_id: &str, started: bool, text: &str) -> Command {
-        let mut command = Command::new(&self.config.executable);
+        let mut command = crate::launch::command_for(&self.config.executable);
         command
             .arg("-p")
             .arg(text)

@@ -7,6 +7,7 @@ mod acp;
 mod agent;
 mod claude_code;
 mod http;
+mod launch;
 mod llm;
 mod sse;
 
@@ -21,6 +22,7 @@ pub use agent::{
 };
 pub use claude_code::{CLAUDE_CODE_ID, ClaudeCodeConfig, ClaudeCodeProvider};
 pub use http::{HttpApi, HttpLlmConfig, HttpLlmProvider, anthropic_body, openai_body};
+pub use launch::{command_for, launch_target};
 pub use llm::{
     LlmError, LlmEvent, LlmEventSender, LlmEventStream, LlmImage, LlmMessage, LlmProvider,
     LlmRequest, LlmResult, LlmRole, ModelCapabilities, StopReason, ToolDefinition, ToolUseCall,
