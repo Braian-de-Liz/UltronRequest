@@ -11,6 +11,7 @@ import type {
   UiEventDto,
 } from '../services/backend';
 import { startRecording, type Recording } from '../services/recorder';
+import { SentenceStream } from '../services/speech';
 import type {
   ActiveView,
   AuditEvent,
@@ -218,13 +219,93 @@ export function useCoreStore(backend: Backend): UltronStore {
   const [notice, setNotice] = useState<string | null>(null);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [speakReplies, setSpeakReplies] = useState(true);
+  const [conversationMode, setConversationMode] = useState(false);
   const recording = useRef<Recording | null>(null);
   const activeRef = useRef(activeSessionId);
   activeRef.current = activeSessionId;
+  // Valores atuais para os callbacks de áudio, que vivem além de um render.
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const speakRef = useRef(speakReplies);
+  speakRef.current = speakReplies;
+  const conversationRef = useRef(conversationMode);
+  conversationRef.current = conversationMode;
+  const approvalsRef = useRef(0);
+  /** Sessão com turno em andamento cuja resposta está sendo falada. */
+  const turnRef = useRef<string | null>(null);
+  const sentences = useRef(new SentenceStream());
+  const streamedSpeech = useRef(false);
+  const speechQueue = useRef<string[]>([]);
+  const speaking = useRef(false);
+  const listenRef = useRef<() => void>(() => {});
 
   const fail = useCallback((err: unknown) => {
     setNotice(err instanceof Error ? err.message : String(err));
   }, []);
+
+  /** Fala pelo Core; sem voz no Core, pela voz do navegador (WebView2/SAPI). */
+  const speakOne = useCallback(
+    async (text: string) => {
+      if (statusRef.current?.voice.tts) {
+        await backend.invoke('speak', { text });
+        return;
+      }
+      const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
+      if (!synth || typeof SpeechSynthesisUtterance === 'undefined') return;
+      await new Promise<void>((resolve) => {
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = 'pt-BR';
+        const voice = synth.getVoices().find((v) => v.lang.replace('_', '-') === 'pt-BR');
+        if (voice) u.voice = voice;
+        u.onend = () => resolve();
+        u.onerror = () => resolve();
+        synth.speak(u);
+      });
+    },
+    [backend],
+  );
+
+  /** Conversa contínua: volta a ouvir quando nada mais está acontecendo. */
+  const resumeListening = useCallback(() => {
+    if (!conversationRef.current || speaking.current || turnRef.current) return;
+    if (approvalsRef.current > 0 || recording.current) return;
+    listenRef.current();
+  }, []);
+
+  const drainSpeech = useCallback(async () => {
+    if (speaking.current) return;
+    speaking.current = true;
+    while (speechQueue.current.length > 0) {
+      const next = speechQueue.current.shift() as string;
+      setVoiceState((v) => (v === 'idle' ? 'speaking' : v));
+      try {
+        await speakOne(next);
+      } catch {
+        speechQueue.current = [];
+      }
+    }
+    speaking.current = false;
+    setVoiceState((v) => (v === 'speaking' ? 'idle' : v));
+    resumeListening();
+  }, [resumeListening, speakOne]);
+
+  const enqueueSpeech = useCallback(
+    (parts: string[]) => {
+      if (parts.length === 0) return;
+      speechQueue.current.push(...parts);
+      void drainSpeech();
+    },
+    [drainSpeech],
+  );
+
+  /** Cala na hora: a fila, a frase atual e o que ainda ia chegar do turno. */
+  const stopSpeech = useCallback(() => {
+    speechQueue.current = [];
+    sentences.current.reset();
+    streamedSpeech.current = true; // o resto deste turno não é mais falado
+    void backend.invoke('stop_speaking').catch(() => {});
+    if (typeof window !== 'undefined') window.speechSynthesis?.cancel();
+  }, [backend]);
 
   // Várias recargas podem estar em voo (eventos + fim do turno); só a mais
   // recente de cada sessão vale, senão uma resposta antiga apaga a nova.
@@ -317,6 +398,10 @@ export function useCoreStore(backend: Backend): UltronStore {
         case 'agent.text_delta': {
           const text = typeof payload.text === 'string' ? payload.text : '';
           if (text) setStreaming((prev) => ({ ...prev, [sid]: (prev[sid] ?? '') + text }));
+          // Fala cada frase assim que ela fecha, sem esperar o turno acabar.
+          if (text && speakRef.current && sid === turnRef.current && !streamedSpeech.current) {
+            enqueueSpeech(sentences.current.push(text));
+          }
           break;
         }
         case 'agent.tool_started':
@@ -327,10 +412,14 @@ export function useCoreStore(backend: Backend): UltronStore {
           break;
         case 'approval.requested': {
           const approval = approvalFromEvent(payload);
-          if (approval)
+          if (approval) {
             setApprovals((prev) =>
               prev.some((a) => a.id === approval.id) ? prev : [...prev, approval],
             );
+            // Aprovação é sempre na tela, nunca por voz (áudio ambiente
+            // não confirma ação L2+); na conversa, o Ultron avisa.
+            if (conversationRef.current) enqueueSpeech(['Preciso da sua aprovação na tela.']);
+          }
           break;
         }
         case 'approval.resolved':
@@ -353,7 +442,12 @@ export function useCoreStore(backend: Backend): UltronStore {
       }
     };
     return backend.listen(onEvent);
-  }, [backend, loadMessages, loadSessions, settle]);
+  }, [backend, enqueueSpeech, loadMessages, loadSessions, settle]);
+
+  useEffect(() => {
+    approvalsRef.current = approvals.length;
+    if (approvals.length === 0) resumeListening();
+  }, [approvals.length, resumeListening]);
 
   const setActiveSessionId = useCallback(
     (id: string) => {
@@ -394,6 +488,16 @@ export function useCoreStore(backend: Backend): UltronStore {
       }
       setNotice(null);
       setBusySessions((prev) => ({ ...prev, [sessionId]: true }));
+      // Um turno novo: o microfone da conversa fecha e a fala anterior para.
+      if (recording.current) {
+        recording.current.cancel();
+        recording.current = null;
+      }
+      setVoiceState((v) => (v === 'listening' || v === 'recording' ? 'idle' : v));
+      if (speaking.current) stopSpeech();
+      turnRef.current = sessionId;
+      sentences.current.reset();
+      streamedSpeech.current = false;
       // Mostra a pergunta na hora; o Core grava e o evento recarrega.
       setMessages((prev) => ({
         ...prev,
@@ -415,9 +519,10 @@ export function useCoreStore(backend: Backend): UltronStore {
           text,
         })
         .then((turn) => {
-          if (speakReplies && turn.reply) {
-            void backend.invoke('speak', { text: turn.reply }).catch(() => {});
-          }
+          if (!speakRef.current || streamedSpeech.current) return;
+          // Provedor sem texto em pedaços: fala a resposta inteira agora.
+          if (!sentences.current.pending && turn.reply) sentences.current.push(turn.reply);
+          enqueueSpeech(sentences.current.flush());
         })
         .catch(fail)
         .finally(async () => {
@@ -426,10 +531,23 @@ export function useCoreStore(backend: Backend): UltronStore {
           await settle(sessionId);
           setBusySessions((prev) => ({ ...prev, [sessionId]: false }));
           setToolRunning(false);
+          if (turnRef.current === sessionId) turnRef.current = null;
+          resumeListening();
         });
       return true;
     },
-    [activeProvider, approvals.length, backend, busySessions, fail, settle, speakReplies, status],
+    [
+      activeProvider,
+      approvals.length,
+      backend,
+      busySessions,
+      enqueueSpeech,
+      fail,
+      resumeListening,
+      settle,
+      status,
+      stopSpeech,
+    ],
   );
 
   const cancelTurn = useCallback(() => {
@@ -483,38 +601,122 @@ export function useCoreStore(backend: Backend): UltronStore {
     [backend, fail],
   );
 
-  const togglePushToTalk = useCallback(() => {
-    if (voiceState === 'recording') {
-      const rec = recording.current;
-      recording.current = null;
+  const sendRef = useRef(sendMessage);
+  sendRef.current = sendMessage;
+
+  /** Fecha a gravação, transcreve e manda como mensagem. */
+  const finishRecording = useCallback(
+    (rec: Recording | null) => {
+      if (recording.current === rec) recording.current = null;
       setVoiceState('transcribing');
       void (async () => {
+        let sent = false;
         try {
           const wavBase64 = rec ? await rec.stop() : '';
           const { text } = await backend.invoke<{ text: string }>('transcribe', { wavBase64 });
-          if (text.trim()) sendMessage(text);
-          else setNotice('Não entendi o áudio. Tente de novo, mais perto do microfone.');
+          if (text.trim()) sent = sendRef.current(text);
+          else if (!conversationRef.current)
+            setNotice('Não entendi o áudio. Tente de novo, mais perto do microfone.');
         } catch (err) {
-          fail(err);
+          // Na conversa, ruído que não virou fala só volta a ouvir.
+          const message = err instanceof Error ? err.message : String(err);
+          if (!conversationRef.current || !/ru[ií]do|sil[eê]ncio|noise/i.test(message)) fail(err);
         } finally {
-          setVoiceState('idle');
+          setVoiceState((v) => (v === 'transcribing' ? 'idle' : v));
+          if (!sent) resumeListening();
         }
       })();
+    },
+    [backend, fail, resumeListening],
+  );
+
+  /** Abre o microfone esperando a fala; encerra sozinho na pausa. */
+  const listen = useCallback(() => {
+    if (recording.current) return;
+    if (!statusRef.current?.voice.stt) {
+      setNotice(
+        `Voz indisponível: ${statusRef.current?.voice.detail ?? 'sem transcrição configurada'}`,
+      );
+      conversationRef.current = false;
+      setConversationMode(false);
       return;
     }
-    if (voiceState !== 'idle') return;
+    let rec: Recording | null = null;
+    setVoiceState('listening');
+    startRecording({
+      onSpeechStart: () => {
+        if (speaking.current) stopSpeech();
+        setVoiceState('recording');
+      },
+      onUtteranceEnd: () => {
+        if (rec && recording.current === rec) finishRecording(rec);
+      },
+    })
+      .then((r) => {
+        rec = r;
+        if (!conversationRef.current) {
+          r.cancel();
+          setVoiceState((v) => (v === 'listening' ? 'idle' : v));
+          return;
+        }
+        recording.current = r;
+      })
+      .catch((err) => {
+        conversationRef.current = false;
+        setConversationMode(false);
+        setVoiceState('idle');
+        fail(`Microfone indisponível: ${err instanceof Error ? err.message : err}`);
+      });
+  }, [fail, finishRecording, stopSpeech]);
+  listenRef.current = listen;
+
+  const toggleConversation = useCallback(() => {
+    if (conversationRef.current) {
+      conversationRef.current = false;
+      setConversationMode(false);
+      recording.current?.cancel();
+      recording.current = null;
+      stopSpeech();
+      setVoiceState((v) => (v === 'transcribing' ? v : 'idle'));
+      return;
+    }
+    if (!statusRef.current?.voice.stt) {
+      setNotice(
+        `Voz indisponível: ${statusRef.current?.voice.detail ?? 'sem transcrição configurada'}`,
+      );
+      return;
+    }
+    conversationRef.current = true;
+    setConversationMode(true);
+    setNotice(null);
+    resumeListening();
+  }, [resumeListening, stopSpeech]);
+
+  const togglePushToTalk = useCallback(() => {
+    // Na conversa, o clique enquanto o Ultron fala só o interrompe: ao calar,
+    // o microfone volta a ouvir sozinho.
+    if (conversationRef.current && voiceState === 'speaking') {
+      stopSpeech();
+      return;
+    }
+    if (voiceState === 'recording' || voiceState === 'listening') {
+      finishRecording(recording.current);
+      return;
+    }
+    if (voiceState === 'transcribing') return;
     if (!status?.voice.stt) {
       setNotice(`Voz indisponível: ${status?.voice.detail ?? 'sem transcrição configurada'}`);
       return;
     }
-    void backend.invoke('stop_speaking').catch(() => {});
+    // Falando: o clique interrompe e já passa a ouvir (barge-in).
+    stopSpeech();
     startRecording()
       .then((rec) => {
         recording.current = rec;
         setVoiceState('recording');
       })
       .catch((err) => fail(`Microfone indisponível: ${err instanceof Error ? err.message : err}`));
-  }, [backend, fail, sendMessage, status, voiceState]);
+  }, [fail, finishRecording, status, stopSpeech, voiceState]);
 
   const sessions: SessionItem[] = useMemo(
     () =>
@@ -550,7 +752,7 @@ export function useCoreStore(backend: Backend): UltronStore {
   const coreState: CoreState =
     approvals.length > 0
       ? 'approval_required'
-      : voiceState === 'recording'
+      : voiceState === 'recording' || voiceState === 'listening'
         ? 'recording'
         : busy
           ? toolRunning
@@ -595,5 +797,7 @@ export function useCoreStore(backend: Backend): UltronStore {
     clearActiveMessages: () => void createSession(),
     resolveApproval,
     togglePushToTalk,
+    conversationMode,
+    toggleConversation,
   };
 }

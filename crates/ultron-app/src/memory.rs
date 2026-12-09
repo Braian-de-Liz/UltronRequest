@@ -261,6 +261,7 @@ pub async fn start_mcp(
     store: Store,
     project: &str,
     vault: Option<SharedVault>,
+    desktop: Option<&crate::tools::AppTools>,
     data_dir: &Path,
 ) -> Result<McpHandle, String> {
     let mut allowed = vec![
@@ -271,10 +272,17 @@ pub async fn start_mcp(
         allowed.push(crate::tools::VAULT_SEARCH.to_owned());
         allowed.push(crate::tools::VAULT_READ.to_owned());
     }
+    let desktop_tools = desktop
+        .map(crate::desktop_mcp::desktop_mcp_tools)
+        .unwrap_or_default();
+    allowed.extend(desktop_tools.iter().map(|t| t.spec().name.to_owned()));
     let mut server = McpServer::new(store, ProjectScope::new(project, allowed.clone()));
     if let Some(vault) = vault {
         server.register(Arc::new(McpVaultSearch(vault.clone())));
         server.register(Arc::new(McpVaultRead(vault)));
+    }
+    for tool in desktop_tools {
+        server.register(tool);
     }
 
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());

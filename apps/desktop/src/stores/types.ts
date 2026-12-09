@@ -59,4 +59,7 @@ export interface UltronStore {
   clearActiveMessages: () => void;
   resolveApproval: (approved: boolean, approvalId?: string) => void;
   togglePushToTalk: () => void;
+  /** Conversa contínua: ouve, responde falando e volta a ouvir sozinho. */
+  conversationMode: boolean;
+  toggleConversation: () => void;
 }

@@ -15,7 +15,12 @@ export type RiskLevel = 'L0' | 'L1' | 'L2' | 'L3';
 
 export type ProviderId = 'claude-code' | 'kiro-acp' | 'antigravity-acp' | 'native-engine';
 
-export type VoiceState = 'idle' | 'recording' | 'transcribing';
+/**
+ * - `listening`: conversa contínua, microfone aberto esperando a fala
+ * - `recording`: captando a fala (Push-to-Talk ou depois de detectada)
+ * - `speaking`: o Ultron está falando a resposta
+ */
+export type VoiceState = 'idle' | 'listening' | 'recording' | 'transcribing' | 'speaking';
 
 export type ActiveView = 'hud' | 'graph' | 'monitor';
 

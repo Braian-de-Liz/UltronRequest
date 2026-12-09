@@ -12,6 +12,7 @@ mod approvals;
 pub mod cli_anything;
 pub mod commands;
 pub mod config;
+pub mod desktop_mcp;
 pub mod dto;
 pub mod memory;
 pub mod scope;

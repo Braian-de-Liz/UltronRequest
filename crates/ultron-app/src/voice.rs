@@ -6,13 +6,29 @@
 //! - STT: comando externo configurável (ex.: `whisper-cli` do whisper.cpp),
 //!   que recebe o WAV em `{input}` e escreve o texto no stdout.
 //! - TTS: comando externo por frase (`espeak-ng`, `say`, PowerShell), tocado
-//!   pelo `TtsPlayer` com barge-in: falar de novo interrompe a fala.
+//!   pelo `TtsPlayer` com barge-in: falar de novo interrompe a fala. A frase
+//!   vai em `{text}` e também na variável `ULTRON_TTS_TEXT` (o PowerShell
+//!   ignora argumentos depois de `-Command`, então lê a variável).
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Variável com a frase a falar, para comandos que não recebem argumentos.
+pub const TTS_TEXT_ENV: &str = "ULTRON_TTS_TEXT";
+
+/// Sem janela de console piscando a cada frase no Windows.
+fn quiet(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
 
 use ultron_voice::{
     AudioClip, DEFAULT_MAX_AUDIO_SECS, DEFAULT_VAD_THRESHOLD, SttEngine, TtsEngine, TtsPlayer,
@@ -128,10 +144,11 @@ impl SttEngine for CommandStt {
             .join(format!("ptt-{}.wav", uuid::Uuid::now_v7().simple()));
         std::fs::File::create(&input)?.write_all(&encode_wav(clip))?;
         let input_str = input.to_string_lossy().into_owned();
-        let output = Command::new(program)
-            .args(args.iter().map(|a| a.replace("{input}", &input_str)))
-            .stdin(Stdio::null())
-            .output();
+        let output = quiet(
+            Command::new(program).args(args.iter().map(|a| a.replace("{input}", &input_str))),
+        )
+        .stdin(Stdio::null())
+        .output();
         let _ = std::fs::remove_file(&input);
         let output = output.map_err(|e| VoiceError::Stt(format!("{program}: {e}")))?;
         if !output.status.success() {
@@ -194,13 +211,16 @@ impl TtsEngine for CommandTts {
             .command
             .split_first()
             .ok_or_else(|| VoiceError::VoiceUnavailable(String::from("comando de TTS vazio")))?;
-        let child = Command::new(program)
-            .args(args.iter().map(|a| a.replace("{text}", sentence)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| VoiceError::VoiceUnavailable(format!("{program}: {e}")))?;
+        let child = quiet(
+            Command::new(program)
+                .args(args.iter().map(|a| a.replace("{text}", sentence)))
+                .env(TTS_TEXT_ENV, sentence),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| VoiceError::VoiceUnavailable(format!("{program}: {e}")))?;
         *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
         let status = loop {
             let mut guard = self.current.lock().unwrap_or_else(|e| e.into_inner());
@@ -253,13 +273,7 @@ pub fn detect_tts() -> Option<Vec<String>> {
         ]);
     }
     if cfg!(target_os = "windows") {
-        return Some(vec![
-            "powershell".into(),
-            "-NoProfile".into(),
-            "-Command".into(),
-            "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($args[0])".into(),
-            "{text}".into(),
-        ]);
+        return Some(windows_tts_command());
     }
     for p in ["espeak-ng", "espeak"] {
         if has(p) {
@@ -267,6 +281,30 @@ pub fn detect_tts() -> Option<Vec<String>> {
         }
     }
     None
+}
+
+/// Voz do Windows (SAPI): prefere uma voz pt-BR instalada (Maria, Daniel...)
+/// e fala um pouco mais rápido que o padrão. A frase vem de
+/// `ULTRON_TTS_TEXT`: com `-Command`, o PowerShell junta os argumentos
+/// seguintes ao script em vez de entregá-los em `$args`.
+pub fn windows_tts_command() -> Vec<String> {
+    let script = format!(
+        "Add-Type -AssemblyName System.Speech; \
+         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+         $v = $s.GetInstalledVoices() | Where-Object {{ $_.Enabled -and $_.VoiceInfo.Culture.Name -eq 'pt-BR' }} | Select-Object -First 1; \
+         if ($v) {{ $s.SelectVoice($v.VoiceInfo.Name) }}; \
+         $s.Rate = 1; \
+         $s.Speak($env:{TTS_TEXT_ENV})"
+    );
+    vec![
+        "powershell".into(),
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
+        "-Command".into(),
+        script,
+    ]
 }
 
 #[cfg(test)]
@@ -332,6 +370,29 @@ mod tests {
             std::fs::read_dir(dir.path().join("tmp")).unwrap().count(),
             0
         );
+    }
+
+    #[test]
+    fn windows_voice_reads_the_sentence_from_the_environment() {
+        let cmd = windows_tts_command();
+        let script = cmd.last().unwrap();
+        assert!(script.contains("$env:ULTRON_TTS_TEXT"));
+        assert!(!script.contains("$args"));
+        assert!(!cmd.iter().any(|a| a.contains("{text}")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tts_sentence_also_arrives_in_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let tts = Arc::new(CommandTts::new(vec![
+            "sh".into(),
+            "-c".into(),
+            format!("echo \"$ULTRON_TTS_TEXT\" >> {}", log.display()),
+        ]));
+        speak_blocking(&tts, "Olá, mundo.").unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "Olá, mundo.");
     }
 
     #[cfg(unix)]

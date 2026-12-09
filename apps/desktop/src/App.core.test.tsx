@@ -274,6 +274,40 @@ describe('Ultron ligado ao Core', () => {
     expect(await screen.findByTestId('graph-empty')).toHaveTextContent('ULTRON_VAULT');
   });
 
+  it('fala a resposta frase a frase enquanto ela chega, sem ler marcação', async () => {
+    backend.st = status({ voice: { stt: false, tts: true, detail: 'fala ativa' } });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.listener).not.toBeNull());
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+
+    await user.type(screen.getByPlaceholderText(/Envie um comando/i), 'abra o bloco de notas{enter}');
+    const spoken = () => backend.calls.filter((c) => c.command === 'speak').map((c) => c.args.text);
+
+    backend.emit({ kind: 'agent.text_delta', sessionId: SESSION, payload: { text: '**Abrindo** o Bloco ' } });
+    expect(spoken()).toEqual([]);
+    backend.emit({ kind: 'agent.text_delta', sessionId: SESSION, payload: { text: 'de Notas agora. Pron' } });
+    // A primeira frase sai antes do turno terminar.
+    await waitFor(() => expect(spoken()).toEqual(['Abrindo o Bloco de Notas agora.']));
+
+    backend.emit({ kind: 'agent.text_delta', sessionId: SESSION, payload: { text: 'to' } });
+    await act(async () => backend.pendingTurn?.({ reply: '**Abrindo** o Bloco de Notas agora. Pronto' }));
+    await waitFor(() => expect(spoken()).toEqual(['Abrindo o Bloco de Notas agora.', 'Pronto']));
+  });
+
+  it('conversa contínua sem transcrição configurada avisa e não liga', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+
+    await user.click(screen.getByRole('button', { name: 'Conversa contínua' }));
+    expect(screen.getByTestId('notice')).toHaveTextContent('whisper.cpp');
+    expect(screen.getByRole('button', { name: 'Conversa contínua' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+  });
+
   it('Push-to-Talk sem transcrição configurada avisa em vez de fingir que ouviu', async () => {
     const user = userEvent.setup();
     render(<App />);

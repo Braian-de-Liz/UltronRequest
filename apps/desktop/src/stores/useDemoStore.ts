@@ -308,5 +308,7 @@ export function useDemoStore(): UltronStore {
     clearActiveMessages,
     resolveApproval,
     togglePushToTalk,
+    conversationMode: false,
+    toggleConversation: () => {},
   };
 }

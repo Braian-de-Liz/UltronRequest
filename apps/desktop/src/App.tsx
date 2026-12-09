@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowUp,
+  AudioLines,
   Maximize2,
   Mic,
   MicOff,
@@ -93,6 +94,10 @@ export function App() {
   const activeStatusLine =
     store.voiceState === 'transcribing'
       ? 'Transcrevendo…'
+      : store.voiceState === 'speaking'
+        ? 'Falando… (toque no microfone para interromper)'
+      : store.voiceState === 'listening'
+        ? 'Pode falar…'
       : store.coreState === 'recording'
         ? 'Ouvindo…'
         : store.coreState === 'approval_required'
@@ -105,7 +110,7 @@ export function App() {
   const isCore = store.mode === 'core';
   const quickPrompts = isCore ? CORE_PROMPTS : DEMO_PROMPTS;
 
-  const isRecording = store.voiceState === 'recording';
+  const isRecording = store.voiceState === 'recording' || store.voiceState === 'listening';
   const hasUserMessages = store.activeMessages.some((m) => m.role === 'user');
   // Com aprovação pendente o resto da interface fica inerte: nada de digitar,
   // trocar de sessão ou disparar outra ação por trás do modal.
@@ -348,6 +353,19 @@ export function App() {
                 >
                   {isRecording ? <MicOff size={20} /> : <Mic size={20} />}
                 </button>
+                {isCore && (
+                  <button
+                    type="button"
+                    className={`conv-btn ${store.conversationMode ? 'conv-btn--on' : ''}`}
+                    title="Conversa contínua: ouve, responde falando e volta a ouvir"
+                    aria-label="Conversa contínua"
+                    aria-pressed={store.conversationMode}
+                    onClick={store.toggleConversation}
+                  >
+                    <AudioLines size={18} />
+                    <span>{store.conversationMode ? 'Conversando' : 'Conversar'}</span>
+                  </button>
+                )}
               </div>
             </div>
           )}

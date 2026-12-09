@@ -293,7 +293,100 @@ pub fn parse_wmctrl(output: &str) -> Vec<WindowInfo> {
         .collect()
 }
 
+/// Confere o atalho antes de mexer em qualquer janela.
+pub fn validate_keys(spec: &str) -> Result<(), DesktopError> {
+    ultron_win::parse_keys(spec)
+        .map(|_| ())
+        .map_err(|e| DesktopError::InvalidParams {
+            tool: String::from("press_keys"),
+            reason: e.message,
+        })
+}
+
+/// Atalho no formato do Ultron (`ctrl+s alt+tab`) → argumentos do
+/// `xdotool key` (`ctrl+s alt+Tab`). Valida antes com as mesmas regras do
+/// Windows, para o agente receber o mesmo erro nos dois sistemas.
+pub fn xdotool_keys(spec: &str) -> Result<Vec<String>, DesktopError> {
+    validate_keys(spec)?;
+    let name = |part: &str| -> String {
+        let p = part.trim().to_lowercase();
+        let mapped = match p.as_str() {
+            "ctrl" | "control" | "ctl" => "ctrl",
+            "shift" => "shift",
+            "alt" | "option" => "alt",
+            "win" | "windows" | "super" | "meta" | "cmd" => "super",
+            "enter" | "return" => "Return",
+            "tab" => "Tab",
+            "esc" | "escape" => "Escape",
+            "space" | "spacebar" => "space",
+            "backspace" | "back" => "BackSpace",
+            "delete" | "del" => "Delete",
+            "insert" | "ins" => "Insert",
+            "home" => "Home",
+            "end" => "End",
+            "pageup" | "pgup" => "Prior",
+            "pagedown" | "pgdn" => "Next",
+            "left" => "Left",
+            "up" => "Up",
+            "right" => "Right",
+            "down" => "Down",
+            "printscreen" | "prtsc" => "Print",
+            "capslock" => "Caps_Lock",
+            "menu" | "apps" | "contextmenu" => "Menu",
+            "volumemute" | "mute" => "XF86AudioMute",
+            "volumedown" => "XF86AudioLowerVolume",
+            "volumeup" => "XF86AudioRaiseVolume",
+            "nexttrack" => "XF86AudioNext",
+            "prevtrack" | "previoustrack" => "XF86AudioPrev",
+            "stop" | "mediastop" => "XF86AudioStop",
+            "playpause" | "play" | "pause" => "XF86AudioPlay",
+            _ => "",
+        };
+        if !mapped.is_empty() {
+            mapped.to_owned()
+        } else if p.starts_with('f') && p.len() > 1 {
+            p.to_uppercase()
+        } else {
+            p
+        }
+    };
+    Ok(spec
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|c| !c.is_empty())
+        .map(|combo| combo.split('+').map(name).collect::<Vec<_>>().join("+"))
+        .collect())
+}
+
 impl OsOperator for NativeOsOperator {
+    fn press_keys(&self, window_id: Option<&str>, keys: &str) -> Result<(), DesktopError> {
+        validate_keys(keys)?;
+        let window = window_id
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+            .map(|w| self.window(w))
+            .transpose()?;
+        if cfg!(target_os = "windows") {
+            let hwnd = window.as_ref().map(win_hwnd).transpose()?;
+            ultron_win::press_keys(hwnd, keys).map_err(win_error)?;
+            return Ok(());
+        }
+        if cfg!(target_os = "linux") {
+            let combos = xdotool_keys(keys)?;
+            if let Some(window) = &window
+                && run("xdotool", &["windowactivate", "--sync", &window.id]).is_err()
+            {
+                run("xdotool", &["windowfocus", "--sync", &window.id])?;
+            }
+            let mut args = vec!["key", "--clearmodifiers", "--delay", "60"];
+            args.extend(combos.iter().map(String::as_str));
+            run("xdotool", &args)?;
+            return Ok(());
+        }
+        Err(DesktopError::Unsupported(String::from(
+            "atalhos de teclado neste sistema",
+        )))
+    }
+
     fn list_windows(&self) -> Result<Vec<WindowInfo>, DesktopError> {
         if cfg!(target_os = "windows") {
             let windows = ultron_win::list_windows().map_err(win_error)?;
@@ -712,6 +805,15 @@ mod tests {
         let (program, args) = &capture_commands(Some("0x3a00007"), false, "/tmp/x.png")[0];
         assert_eq!(*program, "import");
         assert_eq!(args, &["-window", "0x3a00007", "/tmp/x.png"]);
+    }
+
+    #[test]
+    fn key_specs_translate_to_xdotool() {
+        assert_eq!(
+            xdotool_keys("ctrl+s alt+tab, enter win+r f5").unwrap(),
+            vec!["ctrl+s", "alt+Tab", "Return", "super+r", "F5"]
+        );
+        assert!(xdotool_keys("ctrl+banana").is_err());
     }
 
     #[test]

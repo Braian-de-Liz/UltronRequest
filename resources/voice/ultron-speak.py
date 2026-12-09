@@ -59,11 +59,22 @@ def play(wav: bytes) -> None:
 
 def system_voice(text: str) -> None:
     if sys.platform == "win32":
+        # Com -Command o PowerShell não entrega os argumentos seguintes em
+        # $args: a frase vai por variável de ambiente.
         script = (
             "Add-Type -AssemblyName System.Speech;"
-            "(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($args[0])"
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+            "$v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and"
+            " $_.VoiceInfo.Culture.Name -eq 'pt-BR' } | Select-Object -First 1;"
+            "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) };"
+            "$s.Speak($env:ULTRON_TTS_TEXT)"
         )
-        subprocess.run(["powershell", "-NoProfile", "-Command", script, text], check=False)
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            env={**os.environ, "ULTRON_TTS_TEXT": text},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
+        )
     elif shutil.which("say"):
         subprocess.run(["say", text], check=False)
     elif shutil.which("espeak-ng"):

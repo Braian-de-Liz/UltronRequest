@@ -33,6 +33,7 @@ pub const FOCUS_WINDOW: &str = "focus_window";
 pub const LAUNCH_APP: &str = "launch_app";
 pub const TYPE_TEXT: &str = "type_text";
 pub const CLICK_ELEMENT: &str = "click_element";
+pub const PRESS_KEYS: &str = "press_keys";
 pub const SCREENSHOT: &str = "screenshot";
 pub const CLI_LIST: &str = "cli_list";
 pub const CLI_HELP: &str = "cli_help";
@@ -78,6 +79,7 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         // Agir em outra janela pode enviar, apagar ou comprar: sempre aprovação.
         rule(TYPE_TEXT, RiskLevel::L2, true),
         rule(CLICK_ELEMENT, RiskLevel::L2, true),
+        rule(PRESS_KEYS, RiskLevel::L2, true),
         // Só olha, mas a imagem vai para o provedor do modelo e pode mostrar
         // o que estiver aberto: L1 (o perfil Observador nega).
         rule(SCREENSHOT, RiskLevel::L1, false),
@@ -488,6 +490,19 @@ impl AppTools {
                     .map_err(|e| e.to_string())?;
                 Ok(format!("clicado: {element} em {window}"))
             }
+            PRESS_KEYS => {
+                let keys = str_field(input, "keys")?;
+                let window = input
+                    .get("window")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|w| !w.is_empty());
+                os.press_keys(window, keys).map_err(|e| e.to_string())?;
+                Ok(match window {
+                    Some(w) => format!("teclas {keys} em {w}"),
+                    None => format!("teclas {keys} na janela em foco"),
+                })
+            }
             _ => Err(format!("ferramenta desconhecida: {tool}")),
         }
     }
@@ -505,7 +520,7 @@ impl AppTools {
     }
 
     /// Captura da tela ou de uma janela: texto para o modelo + a imagem.
-    fn screenshot(&self, input: &Value) -> Result<(String, LlmImage), String> {
+    pub(crate) fn screenshot(&self, input: &Value) -> Result<(String, LlmImage), String> {
         let os = self.os()?;
         let window = input
             .get("window")
@@ -615,7 +630,7 @@ impl ToolRuntime for AppTools {
 }
 
 impl AppTools {
-    fn call_text(&self, tool: &str, input: &Value) -> Result<String, String> {
+    pub(crate) fn call_text(&self, tool: &str, input: &Value) -> Result<String, String> {
         match tool {
             READ_FILE => self.read_file(input),
             LIST_DIR => self.list_dir(input),
@@ -624,13 +639,13 @@ impl AppTools {
             VAULT_SEARCH => self.vault_search(input),
             VAULT_READ => self.vault_read(input),
             LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | LAUNCH_APP | TYPE_TEXT
-            | CLICK_ELEMENT => self.os_call(tool, input),
+            | CLICK_ELEMENT | PRESS_KEYS => self.os_call(tool, input),
             CLI_LIST | CLI_HELP | CLI_RUN => self.cli_call(tool, input),
             other => Err(format!("ferramenta desconhecida: {other}")),
         }
     }
 
-    fn tool_definitions(&self) -> Vec<ToolDefinition> {
+    pub(crate) fn tool_definitions(&self) -> Vec<ToolDefinition> {
         let path = json!({ "type": "string", "description": "Caminho relativo à raiz do projeto" });
         let mut defs = vec![
             def(
@@ -730,6 +745,18 @@ impl AppTools {
                         "text": { "type": "string" },
                     },
                     "required": ["window", "text"],
+                }),
+            ));
+            defs.push(def(
+                PRESS_KEYS,
+                "Pressiona teclas e atalhos, como um teclado: \"enter\", \"ctrl+s\", \"alt+tab\", \"win+r\", \"ctrl+shift+esc\", \"alt+f4\"; vários em sequência separados por espaço (\"ctrl+a delete\"). Nomes: letras, números, f1-f24, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, volumeup/volumedown/mute, playpause. Com 'window' (id ou parte do título) foca a janela antes; sem, vale para a janela em foco. Pede aprovação.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "keys": { "type": "string" },
+                        "window": { "type": "string" },
+                    },
+                    "required": ["keys"],
                 }),
             ));
             defs.push(def(

@@ -49,19 +49,36 @@ pub enum ToolError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolOutput {
     pub structured: Value,
+    /// Imagens anexadas ao resultado: (tipo MIME, base64).
+    pub images: Vec<(String, String)>,
 }
 
 impl ToolOutput {
     pub fn new(structured: Value) -> Self {
-        Self { structured }
+        Self {
+            structured,
+            images: Vec::new(),
+        }
+    }
+
+    /// Anexa uma imagem (o cliente a mostra ao modelo como `image`).
+    pub fn with_image(mut self, mime_type: impl Into<String>, base64: impl Into<String>) -> Self {
+        self.images.push((mime_type.into(), base64.into()));
+        self
     }
 
     pub fn to_json(&self) -> Value {
+        let mut content = vec![json!({
+            "type": "text",
+            "text": serde_json::to_string_pretty(&self.structured).unwrap_or_default(),
+        })];
+        content.extend(
+            self.images
+                .iter()
+                .map(|(mime, data)| json!({ "type": "image", "data": data, "mimeType": mime })),
+        );
         json!({
-            "content": [{
-                "type": "text",
-                "text": serde_json::to_string_pretty(&self.structured).unwrap_or_default(),
-            }],
+            "content": content,
             "structuredContent": self.structured,
             "isError": false,
         })

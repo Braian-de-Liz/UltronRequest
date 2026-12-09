@@ -155,6 +155,15 @@ pub fn claude_tool_rules() -> Vec<ToolRule> {
     ] {
         rules.push(rule(&format!("mcp__ultron__{tool}"), RiskLevel::L0, false));
     }
+    // Operador do sistema por MCP: os mesmos riscos do motor Nativo.
+    for native in default_tool_rules() {
+        if crate::desktop_mcp::DESKTOP_MCP_TOOLS.contains(&native.tool.as_str()) {
+            rules.push(ToolRule {
+                tool: format!("mcp__ultron__{}", native.tool),
+                ..native
+            });
+        }
+    }
     rules
 }
 
@@ -246,12 +255,19 @@ impl UltronApp {
             }
         };
 
+        // Operador do sistema (janelas, teclado, tela), do Nativo e do MCP.
+        let os = Arc::new(NativeOsOperator::new());
+        let desktop_tools = AppTools::new(&root)
+            .with_scope(scope.clone())
+            .with_os(os.clone());
+
         // MCP para agentes externos
         let mcp = if config.claude.enabled && config.claude.mcp {
             match start_mcp(
                 core.store().clone(),
                 &config.project_name,
                 vault.clone(),
+                Some(&desktop_tools),
                 &data_dir,
             )
             .await
@@ -381,7 +397,7 @@ impl UltronApp {
                         claude
                             .extra_args
                             .push(mcp.config_path.to_string_lossy().into_owned());
-                        detail.push("memória via MCP");
+                        detail.push("memória e operador do sistema via MCP");
                     }
                     claude.env.push((
                         String::from("ULTRON_PROJECT_ROOT"),
@@ -488,7 +504,6 @@ impl UltronApp {
 
         // Motor Nativo
         let mut native = None;
-        let os = Arc::new(NativeOsOperator::new());
         // CLIs do CLI-Anything instalados no PATH (`cli-anything-<programa>`).
         let cli_harnesses = if crate::cli_anything::enabled_by_env(
             std::env::var(crate::cli_anything::ENV_SWITCH)

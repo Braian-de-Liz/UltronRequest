@@ -33,6 +33,16 @@ pub trait OsOperator: Send + Sync + std::fmt::Debug {
     fn list_processes(&self) -> Result<Vec<ProcessInfo>, DesktopError>;
     fn launch_app(&self, app: &str, args: &[String]) -> Result<u32, DesktopError>;
 
+    /// Pressiona atalhos de teclado (`"ctrl+s"`, `"alt+tab"`, `"enter"`,
+    /// vários separados por espaço), na janela indicada ou na que estiver
+    /// em foco.
+    fn press_keys(&self, window_id: Option<&str>, keys: &str) -> Result<(), DesktopError> {
+        let _ = (window_id, keys);
+        Err(DesktopError::Unsupported(String::from(
+            "atalhos de teclado neste operador",
+        )))
+    }
+
     /// Captura a tela inteira.
     fn capture_screen(&self) -> Result<Screenshot, DesktopError> {
         Err(DesktopError::Unsupported(String::from(
@@ -63,6 +73,7 @@ struct FakeOsState {
     focused_window: Option<String>,
     typed_by_window: HashMap<String, Vec<String>>,
     clicked: Vec<(String, String)>,
+    keys: Vec<(Option<String>, String)>,
     next_pid: u32,
 }
 
@@ -109,6 +120,15 @@ impl FakeOsOperator {
             .clone()
     }
 
+    /// Atalhos pressionados: (janela, teclas).
+    pub fn pressed(&self) -> Vec<(Option<String>, String)> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys
+            .clone()
+    }
+
     pub fn typed_in(&self, window_id: &str) -> Vec<String> {
         self.state
             .lock()
@@ -121,6 +141,20 @@ impl FakeOsOperator {
 }
 
 impl OsOperator for FakeOsOperator {
+    fn press_keys(&self, window_id: Option<&str>, keys: &str) -> Result<(), DesktopError> {
+        crate::native_os::validate_keys(keys)?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(id) = window_id
+            && !state.windows.iter().any(|w| w.id == id)
+        {
+            return Err(DesktopError::TargetNotFound(id.to_owned()));
+        }
+        state
+            .keys
+            .push((window_id.map(str::to_owned), keys.to_owned()));
+        Ok(())
+    }
+
     fn list_windows(&self) -> Result<Vec<WindowInfo>, DesktopError> {
         Ok(self
             .state

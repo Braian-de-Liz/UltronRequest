@@ -143,6 +143,123 @@ pub fn typing_plan(text: &str) -> Vec<Stroke> {
         .collect()
 }
 
+/// Uma combinação de teclas: modificadores (pressionados nessa ordem) e a
+/// tecla principal, como códigos de tecla virtual do Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chord {
+    pub modifiers: Vec<u16>,
+    pub key: u16,
+}
+
+const VK_SHIFT: u16 = 0x10;
+const VK_CONTROL: u16 = 0x11;
+const VK_ALT: u16 = 0x12;
+const VK_LWIN: u16 = 0x5B;
+
+fn modifier_vk(name: &str) -> Option<u16> {
+    Some(match name {
+        "ctrl" | "control" | "ctl" => VK_CONTROL,
+        "shift" => VK_SHIFT,
+        "alt" | "option" => VK_ALT,
+        "win" | "windows" | "super" | "meta" | "cmd" => VK_LWIN,
+        _ => return None,
+    })
+}
+
+/// Tecla pelo nome (`enter`, `f5`, `a`, `pagedown`...) → tecla virtual.
+pub fn key_vk(name: &str) -> Option<u16> {
+    let name = name.trim().to_lowercase();
+    if let Some(vk) = modifier_vk(&name) {
+        return Some(vk);
+    }
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        if c.is_ascii_lowercase() {
+            return Some(c.to_ascii_uppercase() as u16);
+        }
+        if c.is_ascii_digit() {
+            return Some(c as u16);
+        }
+    }
+    if let Some(n) = name.strip_prefix('f').and_then(|n| n.parse::<u16>().ok())
+        && (1..=24).contains(&n)
+    {
+        return Some(0x6F + n);
+    }
+    Some(match name.as_str() {
+        "enter" | "return" => 0x0D,
+        "tab" => 0x09,
+        "esc" | "escape" => 0x1B,
+        "space" | "spacebar" => 0x20,
+        "backspace" | "back" => 0x08,
+        "delete" | "del" => 0x2E,
+        "insert" | "ins" => 0x2D,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pageup" | "pgup" => 0x21,
+        "pagedown" | "pgdn" => 0x22,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
+        "printscreen" | "prtsc" => 0x2C,
+        "capslock" => 0x14,
+        "menu" | "apps" | "contextmenu" => 0x5D,
+        "volumemute" | "mute" => 0xAD,
+        "volumedown" => 0xAE,
+        "volumeup" => 0xAF,
+        "nexttrack" => 0xB0,
+        "prevtrack" | "previoustrack" => 0xB1,
+        "stop" | "mediastop" => 0xB2,
+        "playpause" | "play" | "pause" => 0xB3,
+        _ => return None,
+    })
+}
+
+/// Teclas que o Windows marca como estendidas (setas, Home, Delete...).
+pub fn is_extended(vk: u16) -> bool {
+    matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x5B | 0x5D)
+}
+
+/// `"ctrl+shift+esc"`, `"alt+f4"`, `"ctrl+a delete"` → combinações em
+/// sequência (separadas por espaço ou vírgula; `+` junta numa só).
+pub fn parse_keys(spec: &str) -> Result<Vec<Chord>> {
+    let bad = |why: String| WinError::new(ErrorKind::NotFound, why);
+    let mut chords = Vec::new();
+    for combo in spec
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|c| !c.is_empty())
+    {
+        let parts: Vec<String> = combo.split('+').map(|p| p.trim().to_lowercase()).collect();
+        if parts.iter().any(String::is_empty) {
+            return Err(bad(format!("combinação inválida: {combo}")));
+        }
+        let (last, mods) = parts
+            .split_last()
+            .ok_or_else(|| bad(String::from("vazio")))?;
+        let mut modifiers = Vec::new();
+        for m in mods {
+            let vk = modifier_vk(m).ok_or_else(|| {
+                bad(format!(
+                    "'{m}' não é modificador (ctrl, shift, alt, win) em {combo}"
+                ))
+            })?;
+            if !modifiers.contains(&vk) {
+                modifiers.push(vk);
+            }
+        }
+        let key = key_vk(last).ok_or_else(|| bad(format!("tecla desconhecida: {last}")))?;
+        chords.push(Chord { modifiers, key });
+    }
+    if chords.is_empty() {
+        return Err(bad(String::from("nenhuma tecla informada")));
+    }
+    if chords.len() > 32 {
+        return Err(bad(String::from("no máximo 32 combinações por vez")));
+    }
+    Ok(chords)
+}
+
 /// Escolhe o elemento pelo nome: igual (sem diferenciar maiúsculas) antes de
 /// "contém"; elementos fora da tela só se não houver outro.
 pub fn best_match<'a, I>(candidates: I, query: &str) -> Option<usize>
@@ -200,6 +317,13 @@ pub fn type_text(hwnd: isize, text: &str) -> Result<()> {
 }
 
 /// Aciona o elemento pelo nome (UI Automation). Devolve o nome do elemento.
+/// Pressiona combinações de teclas (`parse_keys`), com a janela em foco
+/// antes quando `hwnd` é informado.
+pub fn press_keys(hwnd: Option<isize>, spec: &str) -> Result<()> {
+    let chords = parse_keys(spec)?;
+    sys::press_keys(hwnd, chords)
+}
+
 pub fn click_element(hwnd: isize, name: &str) -> Result<String> {
     sys::click_element(hwnd, name)
 }
@@ -241,6 +365,30 @@ pub fn open_start_app(name: &str) -> Result<Option<u32>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn key_specs_become_virtual_keys() {
+        let chords = super::parse_keys("ctrl+shift+esc").unwrap();
+        assert_eq!(chords.len(), 1);
+        assert_eq!(chords[0].modifiers, vec![0x11, 0x10]);
+        assert_eq!(chords[0].key, 0x1B);
+
+        let seq = super::parse_keys("Ctrl+A, delete  enter").unwrap();
+        assert_eq!(
+            seq.iter().map(|c| c.key).collect::<Vec<_>>(),
+            vec![0x41, 0x2E, 0x0D]
+        );
+        assert_eq!(super::parse_keys("alt+f4").unwrap()[0].key, 0x73);
+        assert_eq!(super::parse_keys("win+r").unwrap()[0].modifiers, vec![0x5B]);
+        assert_eq!(super::parse_keys("win").unwrap()[0].key, 0x5B);
+        assert!(super::is_extended(0x2E) && !super::is_extended(0x41));
+
+        assert!(super::parse_keys("").is_err());
+        assert!(super::parse_keys("ctrl+").is_err());
+        assert!(super::parse_keys("a+b").is_err()); // 'a' não é modificador
+        assert!(super::parse_keys("ctrl+banana").is_err());
+    }
+
     use super::*;
 
     #[test]

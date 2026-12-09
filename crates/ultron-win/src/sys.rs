@@ -47,9 +47,9 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-    SendInput, VIRTUAL_KEY, VK_MENU,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_MENU,
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
@@ -65,7 +65,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::{Capture, ErrorKind, Process, Result, StartApp, Stroke, WinError, Window, best_match};
+use crate::{
+    Capture, Chord, ErrorKind, Process, Result, StartApp, Stroke, WinError, Window, best_match,
+};
 
 /// Quanto esperar a busca de um elemento (árvores grandes, como navegadores).
 const FIND_TIMEOUT: Duration = Duration::from_secs(45);
@@ -710,6 +712,49 @@ pub fn type_text(raw: isize, text: &str) -> Result<()> {
         for chunk in inputs.chunks(64) {
             send(chunk)?;
             std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    })
+}
+
+fn vk_flags(vk: u16, up: bool) -> KEYBD_EVENT_FLAGS {
+    let mut flags = if up {
+        KEYEVENTF_KEYUP
+    } else {
+        KEYBD_EVENT_FLAGS(0)
+    };
+    if crate::is_extended(vk) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    flags
+}
+
+pub fn press_keys(raw: Option<isize>, chords: Vec<Chord>) -> Result<()> {
+    on_thread(None, move || {
+        if let Some(raw) = raw {
+            let h = hwnd(raw);
+            ensure_window(h)?;
+            ensure_reachable(h)?;
+            bring_to_front(h)?;
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        for chord in &chords {
+            let mut inputs: Vec<INPUT> = chord
+                .modifiers
+                .iter()
+                .map(|&vk| key(vk, 0, vk_flags(vk, false)))
+                .collect();
+            inputs.push(key(chord.key, 0, vk_flags(chord.key, false)));
+            inputs.push(key(chord.key, 0, vk_flags(chord.key, true)));
+            inputs.extend(
+                chord
+                    .modifiers
+                    .iter()
+                    .rev()
+                    .map(|&vk| key(vk, 0, vk_flags(vk, true))),
+            );
+            send(&inputs)?;
+            std::thread::sleep(Duration::from_millis(60));
         }
         Ok(())
     })
