@@ -47,20 +47,29 @@ pub fn acp_tool(kind: &str) -> String {
     format!("acp_{kind}")
 }
 
-/// O agente ACP é só o provedor: as ferramentas próprias dele que mexem na
-/// máquina (`read`, `search`, `edit`, `delete`, `move`, `execute`, `other`)
-/// não têm regra e são negadas; quem age é o Ultron, pelo MCP. Ficam pensar,
-/// trocar de modo e buscar na web, que não tocam o computador.
+/// Regras para as capacidades próprias do agente ACP, que o Ultron usa sob a
+/// política dele (as ferramentas do Ultron vêm pelo MCP e o gateway decide).
 pub fn acp_tool_rules() -> Vec<ToolRule> {
     let rule = |kind: &str, risk: RiskLevel| ToolRule {
         tool: acp_tool(kind),
         risk,
         external_effect: false,
     };
+    // Capacidades próprias do agente: continuam ligadas e passam pela
+    // política do Ultron. Ler e pensar é livre; rede e troca de modo ficam
+    // auditadas; mexer em arquivos, rodar comandos e o desconhecido pedem
+    // aprovação.
     vec![
+        rule("read", RiskLevel::L0),
+        rule("search", RiskLevel::L0),
         rule("think", RiskLevel::L0),
         rule("switch_mode", RiskLevel::L1),
         rule("fetch", RiskLevel::L1),
+        rule("edit", RiskLevel::L2),
+        rule("delete", RiskLevel::L2),
+        rule("move", RiskLevel::L2),
+        rule("execute", RiskLevel::L2),
+        rule("other", RiskLevel::L2),
     ]
 }
 
@@ -245,15 +254,23 @@ mod tests {
     }
 
     #[test]
-    fn ferramentas_proprias_do_agente_ficam_sem_regra() {
+    fn capacidades_proprias_do_agente_seguem_a_politica_do_ultron() {
         let rules = acp_tool_rules();
-        for kind in [
-            "read", "search", "edit", "delete", "move", "execute", "other",
-        ] {
-            assert!(!rules.iter().any(|r| r.tool == acp_tool(kind)), "{kind}");
+        let risk = |kind: &str| {
+            rules
+                .iter()
+                .find(|r| r.tool == acp_tool(kind))
+                .unwrap()
+                .risk
+        };
+        for kind in ["read", "search", "think"] {
+            assert_eq!(risk(kind), RiskLevel::L0, "{kind}");
         }
-        for kind in ["think", "switch_mode", "fetch"] {
-            assert!(rules.iter().any(|r| r.tool == acp_tool(kind)), "{kind}");
+        for kind in ["switch_mode", "fetch"] {
+            assert_eq!(risk(kind), RiskLevel::L1, "{kind}");
+        }
+        for kind in ["edit", "delete", "move", "execute", "other"] {
+            assert_eq!(risk(kind), RiskLevel::L2, "{kind}");
         }
     }
 

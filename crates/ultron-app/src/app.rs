@@ -142,13 +142,34 @@ pub fn claude_tool_rules() -> Vec<ToolRule> {
         risk,
         external_effect,
     };
-    // O Claude Code é só o provedor: as ferramentas próprias dele que mexem
-    // na máquina (Bash, Edit, Read...) não têm regra e são negadas. Ficam a
-    // web e a lista de tarefas, que não tocam o computador.
+    // Capacidades próprias do Claude Code: continuam ligadas, como
+    // capacidades do Ultron, e cada uso passa pela política dele (hook
+    // PreToolUse + modal). Ler e planejar é livre; rede e subagentes ficam
+    // auditados; escrever, editar e o terminal pedem aprovação.
     let mut rules = vec![
+        rule("Read", RiskLevel::L0, false),
+        rule("Glob", RiskLevel::L0, false),
+        rule("Grep", RiskLevel::L0, false),
+        rule("LS", RiskLevel::L0, false),
+        rule("NotebookRead", RiskLevel::L0, false),
         rule("TodoWrite", RiskLevel::L0, false),
+        rule("BashOutput", RiskLevel::L0, false),
+        rule("ExitPlanMode", RiskLevel::L0, false),
+        rule("Skill", RiskLevel::L1, false),
+        rule("Task", RiskLevel::L1, false),
         rule("WebFetch", RiskLevel::L1, false),
         rule("WebSearch", RiskLevel::L1, false),
+        rule("KillShell", RiskLevel::L1, false),
+        rule("KillBash", RiskLevel::L1, false),
+        rule("SlashCommand", RiskLevel::L1, false),
+        rule("Edit", RiskLevel::L2, false),
+        rule("MultiEdit", RiskLevel::L2, false),
+        rule("Write", RiskLevel::L2, false),
+        rule("NotebookEdit", RiskLevel::L2, false),
+        rule("Bash", RiskLevel::L2, false),
+        // MCPs do próprio usuário no Claude Code (claude-in-chrome, GitHub,
+        // Gmail...): podem ter efeito fora da máquina, então sempre modal.
+        rule("mcp__*", RiskLevel::L2, true),
     ];
     // Ferramentas do Ultron por MCP: quem decide é o gateway do Ultron
     // (política + modal), dentro do servidor; o hook só deixa a chamada
@@ -413,14 +434,11 @@ impl UltronApp {
                     } else {
                         detail.push("sem ultron-hook: usa as permissões do próprio Claude Code");
                     }
-                    // Só o cérebro: sem as ferramentas próprias, só o MCP do
-                    // Ultron, e a identidade do Ultron.
+                    // Identidade do Ultron e o MCP do Ultron somados aos MCPs e
+                    // ferramentas próprias do Claude Code (governados pelo hook).
                     claude.extra_args.extend([
-                        String::from("--disallowedTools"),
-                        crate::gateway::CLAUDE_NATIVE_TOOLS.join(","),
                         String::from("--append-system-prompt"),
                         String::from(crate::gateway::PROVIDER_INSTRUCTIONS),
-                        String::from("--strict-mcp-config"),
                     ]);
                     if let Some(mcp) = &mcp {
                         let path = data_dir.join("claude-mcp.json");

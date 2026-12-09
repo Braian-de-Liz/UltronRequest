@@ -344,6 +344,7 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
     let allowed = dir.path().join("ultron-ran");
     let read = dir.path().join("read-ran");
     let blocked = dir.path().join("bash-ran");
+    let own_mcp = dir.path().join("github-ran");
     let script = FakeClaudeScript::new()
         .init()
         .pretooluse(
@@ -365,6 +366,13 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
             "Bash",
             json!({ "command": "rm -rf /" }),
             Some(&blocked),
+            None,
+        )
+        .pretooluse(
+            "t4",
+            "mcp__github__create_issue",
+            json!({ "title": "bug" }),
+            Some(&own_mcp),
             None,
         )
         .text_delta("Vi as janelas; ")
@@ -405,26 +413,44 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
     let mcp_url = status.mcp.clone().unwrap();
 
     let session = app.create_session("claude").await.unwrap();
+
+    // O modal do Ultron decide as capacidades próprias do Claude Code: nega
+    // o terminal e aprova o MCP do usuário.
+    let mut events = app.subscribe();
+    let ui = app.clone();
+    let clicker = tokio::spawn(async move {
+        let mut asked = Vec::new();
+        while asked.len() < 2 {
+            let event = events.recv().await.unwrap();
+            if event.event_type == types::APPROVAL_REQUESTED {
+                for p in ui.pending_approvals() {
+                    let approve = p.tool != "Bash";
+                    ui.resolve_approval(p.id, approve);
+                    asked.push(p.tool.clone());
+                }
+            }
+        }
+        asked
+    });
     let turn = app
         .send(session.id, "claude-code", "o que está aberto?")
         .await
         .unwrap();
     assert_eq!(turn.reply, "Vi as janelas; o resto é com o Ultron.");
+    assert_eq!(
+        clicker.await.unwrap(),
+        ["Bash", "mcp__github__create_issue"]
+    );
 
-    // O Claude Code é só o provedor: a ferramenta do Ultron chega ao Ultron;
-    // as próprias dele (Read, Bash) são negadas sem nem perguntar.
+    // A ferramenta do Ultron chega ao gateway; as capacidades próprias do
+    // Claude Code seguem ligadas, sob a política do Ultron.
     assert!(
         allowed.exists(),
         "mcp__ultron__* passa para o gateway do Ultron"
     );
-    assert!(
-        !read.exists(),
-        "o Read próprio do Claude Code fica desligado"
-    );
-    assert!(
-        !blocked.exists(),
-        "o Bash próprio do Claude Code fica desligado"
-    );
+    assert!(read.exists(), "ler é livre (L0)");
+    assert!(!blocked.exists(), "o terminal negado no modal não roda");
+    assert!(own_mcp.exists(), "o MCP do usuário roda após aprovação");
     assert!(app.pending_approvals().is_empty());
 
     // A auditoria do hook caiu na sessão certa do Ultron (via env).
@@ -433,12 +459,20 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(entries.len(), 3);
-    let decisions: Vec<&str> = entries
+    let decisions: Vec<(&str, &str)> = entries
         .iter()
-        .map(|e| e["decision"].as_str().unwrap())
+        .map(|e| (e["tool"].as_str().unwrap(), e["decision"].as_str().unwrap()))
         .collect();
-    assert_eq!(decisions, ["allow", "deny", "deny"]);
+    assert_eq!(
+        decisions,
+        [
+            ("mcp__ultron__list_windows", "allow"),
+            ("Read", "allow"),
+            ("Bash", "require_approval"),
+            ("mcp__github__create_issue", "require_approval"),
+            ("mcp__github__create_issue", "allow"),
+        ]
+    );
     assert!(
         entries
             .iter()
@@ -450,14 +484,9 @@ async fn claude_code_runs_in_the_project_with_ultron_hook_and_mcp() {
     let argv: Vec<String> = serde_json::from_value(invocations[0]["argv"].clone()).unwrap();
     assert!(argv.contains(&"--settings".to_owned()));
     assert!(argv.contains(&"--mcp-config".to_owned()));
-    assert!(argv.contains(&"--strict-mcp-config".to_owned()));
-    let disallowed = argv
-        .iter()
-        .position(|a| a == "--disallowedTools")
-        .map(|i| argv[i + 1].clone())
-        .unwrap();
-    assert!(disallowed.split(',').any(|t| t == "Bash"));
-    assert!(disallowed.split(',').any(|t| t == "Write"));
+    // As capacidades e MCPs próprios do Claude Code continuam ligados.
+    assert!(!argv.contains(&"--strict-mcp-config".to_owned()));
+    assert!(!argv.contains(&"--disallowedTools".to_owned()));
     let prompt = argv
         .iter()
         .position(|a| a == "--append-system-prompt")
@@ -697,7 +726,7 @@ async fn acting_on_other_windows_always_requires_approval_even_in_sandbox() {
 }
 
 #[tokio::test]
-async fn claude_code_own_terminal_stays_off_even_in_the_autonomous_profile() {
+async fn claude_code_own_terminal_follows_the_ultron_profile() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("projeto");
     std::fs::create_dir_all(&project).unwrap();
@@ -717,7 +746,9 @@ async fn claude_code_own_terminal_stays_off_even_in_the_autonomous_profile() {
         .unwrap();
     let mut config = AppConfig {
         project_root: Some(project),
-        profile: ultron_security::AutonomyProfile::AutonomousSandbox,
+        // Observer: o Ultron só observa, então o terminal do Claude Code
+        // é negado sem nem perguntar.
+        profile: ultron_security::AutonomyProfile::Observer,
         // Hermético: não sobe um `agy` que exista na máquina de quem testa.
         antigravity: ultron_app::config::AntigravitySettings {
             enabled: false,
@@ -738,7 +769,7 @@ async fn claude_code_own_terminal_stays_off_even_in_the_autonomous_profile() {
     assert_eq!(turn.reply, "Não consegui rodar.");
     assert!(
         !ran.exists(),
-        "o terminal do Claude Code nunca roda no Ultron"
+        "no Observer o terminal do Claude Code não roda"
     );
     assert!(app.pending_approvals().is_empty(), "nem chega a perguntar");
 

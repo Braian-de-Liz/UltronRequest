@@ -76,7 +76,7 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 | ---- | ---------- |
 | Arquivos | O Ultron mexe em **toda a pasta pessoal** e nas pastas extras liberadas nas Configurações (ou em `extra_folders` no `config.json`, ou `ULTRON_EXTRA_FOLDERS` separado como o PATH). Vale na hora, sem reabrir, para o motor Nativo, os agentes ACP e o hook do Claude Code. Pastas de segredos ficam sempre protegidas, mesmo dentro de uma liberada: `.ssh`, credenciais de nuvem e do Windows, perfis de navegador (senhas e cookies), configurações de agentes (`.claude`, `.gemini`...) e os dados do próprio Ultron. Ler é livre; escrever pede aprovação |
 | Pasta de trabalho | Onde os agentes começam e de onde partem caminhos relativos: `ULTRON_PROJECT_ROOT`, senão a pasta pessoal. Não importa de onde o app foi aberto (pelo menu Iniciar seria a pasta do programa) |
-| Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta de trabalho, como provedor: as ferramentas próprias dele ficam desligadas e ele age pelas do Ultron, por MCP (ver *Agentes externos são só provedores*). Ao abrir, o app confere a versão do hook (`ultron-hook version`): um hook desatualizado desliga o Claude Code com a instrução para recompilar, em vez de bloquear toda ferramenta |
+| Claude Code | `claude` no PATH (ou `ULTRON_CLAUDE_BIN`); roda na pasta de trabalho, como provedor do Ultron: recebe as ferramentas do Ultron por MCP e mantém as próprias (terminal, edição, web, skills, MCPs dele), que o Ultron usa sob a política dele (ver *Agentes externos são provedores do Ultron*). Ao abrir, o app confere a versão do hook (`ultron-hook version`): um hook desatualizado desliga o Claude Code com a instrução para recompilar, em vez de bloquear toda ferramenta |
 | Antigravity | `agy` 1.5+ no PATH (ou `ULTRON_AGY_BIN`), logado uma vez com `agy acp --login`; roda `agy acp` na pasta de trabalho. Desliga com `"antigravity": { "enabled": false }` |
 | Kiro | `ULTRON_KIRO_BIN` ou `"kiro": { "enabled": true }` com `kiro-cli` no PATH; roda `kiro-cli acp` |
 | Motor Nativo | `ANTHROPIC_API_KEY`, ou `ULTRON_NATIVE_API=ollama` + `ULTRON_NATIVE_MODEL` (+ `ULTRON_NATIVE_BASE_URL`) |
@@ -98,12 +98,15 @@ A chave de API nunca vai para o `config.json`: ele guarda só o nome da
 variável (`api_key_env`). O que estiver faltando aparece nas Configurações,
 com o motivo, em vez de derrubar o app.
 
-## Agentes externos são só provedores
+## Agentes externos são provedores do Ultron
 
-O Ultron é o agente; Claude Code, Antigravity e Kiro são o cérebro. Eles
-pensam e respondem, mas **toda ação na máquina é do Ultron**, pelas
-ferramentas dele. As ferramentas próprias desses agentes que mexem no
-computador (terminal, edição, leitura de arquivos) ficam desligadas.
+O Ultron é o agente; Claude Code, Antigravity e Kiro são o cérebro e uma
+fonte de capacidades. Eles pensam e respondem, e **toda ação passa pelo
+Ultron**: as ferramentas do Ultron chegam por MCP, e as capacidades próprias
+de cada agente (terminal, leitura e edição de arquivos, web, skills, os MCPs
+que o usuário configurou nele) continuam ligadas, como o Claude Code usa o
+claude-in-chrome, mas cada uso é decidido pela política e pelo modal do
+Ultron.
 
 O que cada um recebe, pelo servidor MCP do Ultron: memória (`vault_search`,
 `vault_read`), operador do sistema (`list_windows`, `focus_window`,
@@ -111,19 +114,36 @@ O que cada um recebe, pelo servidor MCP do Ultron: memória (`vault_search`,
 `list_processes`), CLIs do CLI-Anything (`cli_list`, `cli_help`,
 `cli_run`), arquivos nas pastas liberadas (`read_file`, `list_dir`,
 `search_files`, `write_file`) e o contexto do projeto. Recebe também a
-identidade do Ultron: agir só por essas ferramentas e responder em
-português, curto, porque a resposta pode ser falada.
+identidade do Ultron: usar o MCP do Ultron para a máquina e o desktop, as
+capacidades próprias quando forem o melhor caminho, aceitar quando o usuário
+negar, e responder em português, curto, porque a resposta pode ser falada.
 
-Quem decide cada chamada é o Ultron, dentro do servidor: a política do
-motor Nativo (perfil de autonomia, níveis L0–L3, pastas protegidas), a
-auditoria e o modal de aprovação, ligados à conversa em andamento. Uma
-chamada fora de um turno do Ultron é recusada. Cada agente tem o próprio
-servidor (porta e token em loopback), então a auditoria mostra quem pediu.
+Quem decide cada chamada a uma ferramenta do Ultron é o Ultron, dentro do
+servidor: a política do motor Nativo (perfil de autonomia, níveis L0–L3,
+pastas protegidas), a auditoria e o modal de aprovação, ligados à conversa
+em andamento. Uma chamada fora de um turno do Ultron é recusada. Cada agente
+tem o próprio servidor (porta e token em loopback), então a auditoria mostra
+quem pediu.
+
+Capacidades próprias, pela mesma política (o perfil vale para todas: no
+Observador só a leitura passa; no sandbox autônomo o terminal roda sem
+perguntar, mas efeito externo sempre pede aprovação):
+
+| Nível | Claude Code | ACP (Antigravity, Kiro) |
+| ----- | ----------- | ----------------------- |
+| L0, livre | `Read`, `Glob`, `Grep`, `LS`, `NotebookRead`, `TodoWrite`, `BashOutput`, `ExitPlanMode` | `read`, `search`, `think` |
+| L1, auditado | `Skill`, `Task`, `WebFetch`, `WebSearch`, `KillShell`, `SlashCommand` | `fetch`, `switch_mode` |
+| L2, modal | `Bash`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit` | `edit`, `delete`, `move`, `execute`, `other` |
+| L2 + efeito externo | outros MCPs do usuário (`mcp__*`: claude-in-chrome, GitHub, Gmail...) | — |
+
+Uma ferramenta sem regra continua negada. A política aceita curinga de
+prefixo (`mcp__*`); o nome exato vence o curinga, e não existe curinga
+total.
 
 | Agente | Como vira provedor |
 | ------ | ------------------ |
-| Claude Code | `--disallowedTools` tira do modelo Bash, Edit, Write, Read, Glob, Grep, LS, Task e afins; o `ultron-hook` nega qualquer ferramenta própria que sobrar, em qualquer perfil, e deixa `mcp__ultron__*` chegar ao Ultron. `--strict-mcp-config` carrega só o MCP do Ultron; `--append-system-prompt` dá a identidade. Ficam `WebSearch`/`WebFetch` (L1) e `TodoWrite` |
-| Antigravity, Kiro (ACP v1) | `mcpServers` no `session/new`: por HTTP se o agente anuncia `mcpCapabilities.http`, senão por stdio com `ultron-hook mcp-proxy` como ponte. A identidade vai antes da primeira mensagem de cada sessão. Pedidos de permissão para ferramentas próprias (`read`, `search`, `edit`, `delete`, `move`, `execute`, `other`) são negados; `think`, `switch_mode` e `fetch` seguem a política. Pedidos para ferramentas do MCP do Ultron (título `mcp__ultron__…`, `ultron/…` ou `… (ultron MCP Server)`) passam para o Ultron decidir, sem perguntar duas vezes; terminal e edição nunca passam, mesmo citando o Ultron |
+| Claude Code | `--mcp-config` soma o MCP do Ultron aos MCPs do próprio usuário; `--append-system-prompt` dá a identidade. O `ultron-hook` (`PreToolUse`, em toda ferramenta) aplica a tabela acima e abre o modal do Ultron; `mcp__ultron__*` passa direto para o gateway, que decide lá dentro, sem perguntar duas vezes |
+| Antigravity, Kiro (ACP v1) | `mcpServers` no `session/new`: por HTTP se o agente anuncia `mcpCapabilities.http`, senão por stdio com `ultron-hook mcp-proxy` como ponte. A identidade vai antes da primeira mensagem de cada sessão. Pedidos de permissão para ferramentas próprias seguem a tabela acima, com o modal do Ultron. Pedidos para ferramentas do MCP do Ultron (título `mcp__ultron__…`, `ultron/…` ou `… (ultron MCP Server)`) passam para o Ultron decidir, sem perguntar duas vezes; terminal e edição nunca pulam o modal, mesmo citando o Ultron |
 
 O Ultron responde sempre "permitir uma vez", nunca "permitir sempre". Se um
 agente executa ferramentas próprias sem pedir permissão, por configuração

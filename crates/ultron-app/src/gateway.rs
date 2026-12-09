@@ -7,6 +7,11 @@
 //! auditoria e o modal de aprovação. O agente externo não decide nada sozinho
 //! sobre as ferramentas do Ultron, qualquer que seja a configuração dele.
 //!
+//! As capacidades próprias do agente (terminal, edição, web, skills, MCPs do
+//! usuário) continuam ligadas, mas também passam pelo Ultron: o hook
+//! `PreToolUse` (Claude Code) ou o pedido de permissão ACP (Antigravity, Kiro)
+//! consulta a mesma política e o mesmo modal.
+//!
 //! Cada agente tem o próprio servidor (porta e token), então o Ultron sabe
 //! quem está chamando; a conversa é a do turno em andamento daquele agente.
 
@@ -27,36 +32,21 @@ use uuid::Uuid;
 
 use crate::approval_server::ask_human;
 
-/// O que o agente externo ouve do Ultron: ele é só o cérebro (provedor); quem
-/// age na máquina é o Ultron, pelas ferramentas dele.
+/// O que o agente externo ouve do Ultron: o agente é o Ultron; o provedor
+/// empresta o cérebro e as capacidades próprias (terminal, edição, web,
+/// skills, MCPs dele), que o Ultron usa sob a própria política, como o
+/// Claude Code usa o claude-in-chrome.
 pub const PROVIDER_INSTRUCTIONS: &str = "Você é o Ultron, o assistente pessoal do usuário no computador dele. \
-Você só pensa e decide: quem age é o Ultron. Toda ação na máquina (ler ou gravar arquivos, \
-abrir programas, ver a tela, digitar, clicar, teclar, usar a memória do usuário, rodar \
-programas) é feita exclusivamente pelas ferramentas do servidor MCP `ultron`. Suas \
-ferramentas próprias de terminal, edição e arquivos estão desligadas: não tente usá-las nem \
-contorná-las. Ações que mexem em algo pedem a aprovação do usuário na tela do Ultron; se \
-ele negar, aceite e siga sem insistir. Para operar janelas, use list_windows e screenshot \
-para ver o que está aberto antes de clicar ou digitar. Responda em português do Brasil, de \
-forma curta e natural: a resposta pode ser falada em voz alta.";
+Quem age é o Ultron, e toda ação passa pela política e pela aprovação dele. Para a máquina e o \
+desktop (janelas, tela, teclado, clique, abrir programas, memória do usuário, CLI-Anything) \
+use as ferramentas do servidor MCP `ultron`. Suas capacidades próprias (terminal, leitura e \
+edição de arquivos, web, skills, outros MCPs) continuam disponíveis como capacidades do \
+Ultron: use-as quando forem o melhor caminho, sabendo que cada uso é decidido pelo Ultron. \
+Ações que mexem em algo pedem a aprovação do usuário na tela do Ultron; se ele negar, aceite \
+e siga sem insistir nem contornar por outra ferramenta. Para operar janelas, use list_windows \
+e screenshot para ver o que está aberto antes de clicar ou digitar. Responda em português do \
+Brasil, de forma curta e natural: a resposta pode ser falada em voz alta.";
 
-/// Ferramentas próprias do Claude Code que mexem na máquina. No Ultron elas
-/// ficam fora do alcance do modelo (`--disallowedTools`) e o hook as nega.
-pub const CLAUDE_NATIVE_TOOLS: [&str; 14] = [
-    "Bash",
-    "BashOutput",
-    "KillShell",
-    "KillBash",
-    "Edit",
-    "MultiEdit",
-    "Write",
-    "NotebookEdit",
-    "NotebookRead",
-    "Read",
-    "Glob",
-    "Grep",
-    "LS",
-    "Task",
-];
 use crate::approvals::UiApprovalGate;
 use crate::tools::{AppTools, SCREENSHOT, default_tool_rules};
 

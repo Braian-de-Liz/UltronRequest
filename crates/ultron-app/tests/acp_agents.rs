@@ -1,12 +1,14 @@
 //! Agentes ACP no app: o `fake-acp` faz o papel do Antigravity. Pedidos de
 //! permissão passam pela política do Ultron e, quando preciso, pelo mesmo
-//! modal de aprovação do Claude Code e do motor Nativo.
+//! modal de aprovação do Claude Code e do motor Nativo. As capacidades
+//! próprias do agente continuam ligadas; o Ultron as usa sob a política dele.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
 
 use ultron_app::UltronApp;
 use ultron_app::config::{AntigravitySettings, AppConfig, ClaudeSettings, KiroSettings};
+use ultron_events::types;
 use ultron_providers::{ANTIGRAVITY_ACP_ID, KIRO_ACP_ID};
 use ultron_security::AutonomyProfile;
 use ultron_testkit::fake_acp_path;
@@ -89,26 +91,70 @@ async fn sem_o_binario_fica_indisponivel_com_o_motivo() {
     }
 }
 
+/// Responde ao primeiro pedido de aprovação que aparecer e devolve a
+/// ferramenta perguntada.
+fn click(app: &UltronApp, approve: bool) -> tokio::task::JoinHandle<String> {
+    let mut events = app.subscribe();
+    let ui = app.clone();
+    tokio::spawn(async move {
+        while let Ok(event) = events.recv().await {
+            if event.event_type == types::APPROVAL_REQUESTED {
+                let p = ui.pending_approvals();
+                ui.resolve_approval(p[0].id, approve);
+                return p[0].tool.clone();
+            }
+        }
+        String::new()
+    })
+}
+
 #[tokio::test]
-async fn o_agente_e_so_o_cerebro_e_as_proprias_ferramentas_dele_ficam_desligadas() {
-    // Terminal, edição e leitura próprios do agente: negados sem perguntar,
-    // em qualquer perfil (quem age na máquina é o Ultron).
-    for kind in ["execute", "edit", "read"] {
-        let (_dir, app) = start(
-            &["--request-permission", kind],
-            AutonomyProfile::AutonomousSandbox,
-        )
-        .await;
+async fn capacidades_proprias_do_agente_seguem_ligadas_sob_a_politica_do_ultron() {
+    // Ler e buscar: livres, sem perguntar.
+    for kind in ["read", "search"] {
+        let (_dir, app) = start(&["--request-permission", kind], AutonomyProfile::Assisted).await;
         let session = app.create_session("agy").await.unwrap();
         let turn = app
             .send(session.id, ANTIGRAVITY_ACP_ID, "faça")
             .await
             .unwrap();
-        assert_eq!(turn.reply, "negado:nao", "{kind}");
+        assert_eq!(turn.reply, "permitido:uma-vez", "{kind}");
         assert!(app.pending_approvals().is_empty(), "{kind}: nem pergunta");
     }
 
-    // Citar o Ultron no título não libera o terminal.
+    // Terminal e edição: o modal do Ultron decide.
+    for (kind, approve, reply) in [
+        ("execute", true, "permitido:uma-vez"),
+        ("edit", false, "negado:nao"),
+    ] {
+        let (_dir, app) = start(&["--request-permission", kind], AutonomyProfile::Assisted).await;
+        let session = app.create_session("agy").await.unwrap();
+        let asked = click(&app, approve);
+        let turn = app
+            .send(session.id, ANTIGRAVITY_ACP_ID, "faça")
+            .await
+            .unwrap();
+        assert_eq!(turn.reply, reply, "{kind}");
+        let asked = asked.await.unwrap();
+        assert!(asked.starts_with(&format!("acp_{kind}")), "{asked}");
+    }
+
+    // No Observer o Ultron só observa: o terminal do agente é negado sem
+    // perguntar.
+    let (_dir, app) = start(
+        &["--request-permission", "execute"],
+        AutonomyProfile::Observer,
+    )
+    .await;
+    let session = app.create_session("agy").await.unwrap();
+    let turn = app
+        .send(session.id, ANTIGRAVITY_ACP_ID, "faça")
+        .await
+        .unwrap();
+    assert_eq!(turn.reply, "negado:nao");
+    assert!(app.pending_approvals().is_empty());
+
+    // Citar o Ultron no título não pula o modal do terminal.
     let (_dir, app) = start(
         &[
             "--request-permission",
@@ -120,11 +166,14 @@ async fn o_agente_e_so_o_cerebro_e_as_proprias_ferramentas_dele_ficam_desligadas
     )
     .await;
     let session = app.create_session("agy").await.unwrap();
+    let asked = click(&app, false);
     let turn = app
         .send(session.id, ANTIGRAVITY_ACP_ID, "faça")
         .await
         .unwrap();
     assert_eq!(turn.reply, "negado:nao");
+    let asked = asked.await.unwrap();
+    assert!(asked.starts_with("acp_execute"), "{asked}");
 }
 
 #[tokio::test]
