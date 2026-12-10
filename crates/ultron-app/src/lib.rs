@@ -13,6 +13,7 @@ pub mod cli_anything;
 pub mod commands;
 pub mod config;
 pub mod dto;
+pub mod external_mcp;
 pub mod gateway;
 pub mod memory;
 mod process;

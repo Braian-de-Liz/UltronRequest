@@ -95,6 +95,21 @@ class FakeBackend implements Backend {
           };
           return this.st;
         }
+        case 'add_mcp_server': {
+          const servers = this.st.mcpServers ?? [];
+          this.st = {
+            ...this.st,
+            mcpServers: [
+              ...servers,
+              { name: String(args.name), connected: false, tools: 0, detail: 'conecta ao reiniciar o Ultron', kind: args.url ? 'http' : 'stdio' },
+            ],
+          };
+          return this.st;
+        }
+        case 'remove_mcp_server': {
+          this.st = { ...this.st, mcpServers: (this.st.mcpServers ?? []).filter((s) => s.name !== args.name) };
+          return this.st;
+        }
         case 'remove_folder': {
           const folders = this.st.folders ?? { roots: [], extra: [], protected: 0 };
           const keep = (p: string) => p !== args.path;
@@ -272,6 +287,35 @@ describe('Ultron ligado ao Core', () => {
 
     await user.click(screen.getByRole('button', { name: 'Tirar /mnt/dados' }));
     await waitFor(() => expect(screen.getByTestId('folders-panel')).not.toHaveTextContent('/mnt/dados'));
+  });
+
+  it('conecta e remove servidores MCP pelas Configurações', async () => {
+    backend.st = status({
+      mcpServers: [{ name: 'mail', connected: true, tools: 3, detail: '', kind: 'stdio' }],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+    await user.click(screen.getByRole('button', { name: 'Configurações' }));
+
+    const panel = screen.getByTestId('mcp-panel');
+    expect(panel).toHaveTextContent('mail · 3 ferramentas');
+
+    await user.type(screen.getByRole('textbox', { name: 'Nome da conexão' }), 'spotify');
+    await user.type(
+      screen.getByRole('textbox', { name: 'Comando ou endereço do servidor' }),
+      'https://mcp.exemplo.com/mcp',
+    );
+    // Endereço HTTP: aparece o campo do token.
+    await user.type(screen.getByLabelText('Token de acesso'), 'tk');
+    await user.click(screen.getByRole('button', { name: 'Conectar' }));
+    await waitFor(() => expect(screen.getByTestId('mcp-panel')).toHaveTextContent('spotify'));
+    expect(
+      backend.calls.find((c) => c.command === 'add_mcp_server' && c.args.url === 'https://mcp.exemplo.com/mcp' && c.args.token === 'tk'),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Remover spotify' }));
+    await waitFor(() => expect(screen.getByTestId('mcp-panel')).not.toHaveTextContent('spotify'));
   });
 
   it('mostra auditoria real e o estado vazio do grafo sem vault', async () => {

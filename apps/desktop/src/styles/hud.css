@@ -1585,3 +1585,20 @@ button {
     left: 16px;
   }
 }
+
+.folders-add--stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.mcp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-faint);
+}
+
+.mcp-dot--on {
+  background: var(--ok);
+}

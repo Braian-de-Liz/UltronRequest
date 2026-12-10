@@ -63,6 +63,8 @@ pub struct McpClient<R, W> {
     reader: Mutex<BufReader<R>>,
     writer: Mutex<W>,
     next_id: AtomicU64,
+    /// Uma requisição por vez: a resposta é a próxima com o mesmo id.
+    in_flight: Mutex<()>,
 }
 
 impl<R, W> McpClient<R, W>
@@ -76,6 +78,7 @@ where
             reader: Mutex::new(BufReader::new(reader)),
             writer: Mutex::new(writer),
             next_id: AtomicU64::new(1),
+            in_flight: Mutex::new(()),
         }
     }
 
@@ -103,37 +106,7 @@ where
     /// Lista as ferramentas expostas pelo servidor externo com nomes qualificados.
     pub async fn list_tools(&self) -> Result<Vec<ExternalToolSpec>, McpClientError> {
         let result = self.request("tools/list", json!({})).await?;
-        let tools = result
-            .get("tools")
-            .and_then(Value::as_array)
-            .ok_or_else(|| McpClientError::Protocol("tools/list sem array 'tools'".to_owned()))?;
-
-        let mut specs = Vec::with_capacity(tools.len());
-        for item in tools {
-            let remote_name = item
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or_else(|| McpClientError::Protocol("tool sem campo 'name'".to_owned()))?
-                .to_owned();
-            let description = item
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let input_schema = item
-                .get("inputSchema")
-                .cloned()
-                .unwrap_or_else(|| json!({ "type": "object" }));
-            let qualified_name = format!("mcp.{}.{}", self.server_name, remote_name);
-            specs.push(ExternalToolSpec {
-                server_name: self.server_name.clone(),
-                remote_name,
-                qualified_name,
-                description,
-                input_schema,
-            });
-        }
-        Ok(specs)
+        parse_tool_list(&self.server_name, &result)
     }
 
     /// Invoca uma ferramenta no servidor externo.
@@ -153,6 +126,7 @@ where
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpClientError> {
+        let _one_at_a_time = self.in_flight.lock().await;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let payload = json!({
             "jsonrpc": "2.0",
@@ -160,58 +134,46 @@ where
             "method": method,
             "params": params,
         });
+        self.write_line(&payload).await?;
 
-        {
-            let mut writer = self.writer.lock().await;
-            let mut line = payload.to_string();
-            line.push('\n');
-            writer
-                .write_all(line.as_bytes())
-                .await
-                .map_err(|_| McpClientError::Disconnected)?;
-            writer
-                .flush()
-                .await
-                .map_err(|_| McpClientError::Disconnected)?;
+        // Pula notificações (logs, progresso) e recusa pedidos do servidor
+        // (sampling, roots) até chegar a resposta com o nosso id.
+        loop {
+            let mut line = String::new();
+            let read_bytes = {
+                let mut reader = self.reader.lock().await;
+                reader
+                    .read_line(&mut line)
+                    .await
+                    .map_err(|_| McpClientError::Disconnected)?
+            };
+            if read_bytes == 0 {
+                return Err(McpClientError::Disconnected);
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            let message: Value = serde_json::from_str(&line)
+                .map_err(|e| McpClientError::Protocol(format!("JSON inválido: {e}")))?;
+            if message.get("method").is_some() {
+                if let Some(request_id) = message.get("id") {
+                    self.write_line(&json!({
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": { "code": -32601, "message": "não suportado pelo Ultron" },
+                    }))
+                    .await?;
+                }
+                continue;
+            }
+            if message.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            return parse_response(&message);
         }
-
-        let mut line = String::new();
-        let read_bytes = {
-            let mut reader = self.reader.lock().await;
-            reader
-                .read_line(&mut line)
-                .await
-                .map_err(|_| McpClientError::Disconnected)?
-        };
-        if read_bytes == 0 {
-            return Err(McpClientError::Disconnected);
-        }
-
-        let response: Value = serde_json::from_str(&line)
-            .map_err(|e| McpClientError::Protocol(format!("JSON inválido: {e}")))?;
-
-        if let Some(err) = response.get("error") {
-            let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
-            let message = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("erro desconhecido")
-                .to_owned();
-            return Err(McpClientError::Remote { code, message });
-        }
-
-        response
-            .get("result")
-            .cloned()
-            .ok_or_else(|| McpClientError::Protocol("resposta sem campo 'result'".to_owned()))
     }
 
-    async fn notify(&self, method: &str, params: Value) -> Result<(), McpClientError> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        });
+    async fn write_line(&self, payload: &Value) -> Result<(), McpClientError> {
         let mut writer = self.writer.lock().await;
         let mut line = payload.to_string();
         line.push('\n');
@@ -222,7 +184,69 @@ where
         writer
             .flush()
             .await
-            .map_err(|_| McpClientError::Disconnected)?;
-        Ok(())
+            .map_err(|_| McpClientError::Disconnected)
     }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<(), McpClientError> {
+        self.write_line(&json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        }))
+        .await
+    }
+}
+
+/// Resultado ou erro de uma resposta JSON-RPC.
+pub fn parse_response(response: &Value) -> Result<Value, McpClientError> {
+    if let Some(err) = response.get("error") {
+        let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
+        let message = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("erro desconhecido")
+            .to_owned();
+        return Err(McpClientError::Remote { code, message });
+    }
+    response
+        .get("result")
+        .cloned()
+        .ok_or_else(|| McpClientError::Protocol("resposta sem campo 'result'".to_owned()))
+}
+
+/// Specs de `tools/list` (resultado) de um servidor.
+pub fn parse_tool_list(
+    server_name: &str,
+    result: &Value,
+) -> Result<Vec<ExternalToolSpec>, McpClientError> {
+    let tools = result
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| McpClientError::Protocol("tools/list sem array 'tools'".to_owned()))?;
+    let mut specs = Vec::with_capacity(tools.len());
+    for item in tools {
+        let remote_name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| McpClientError::Protocol("tool sem campo 'name'".to_owned()))?
+            .to_owned();
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let input_schema = item
+            .get("inputSchema")
+            .cloned()
+            .unwrap_or_else(|| json!({ "type": "object" }));
+        let qualified_name = format!("mcp.{server_name}.{remote_name}");
+        specs.push(ExternalToolSpec {
+            server_name: server_name.to_owned(),
+            remote_name,
+            qualified_name,
+            description,
+            input_schema,
+        });
+    }
+    Ok(specs)
 }

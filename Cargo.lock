@@ -1890,6 +1890,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "futures-util",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

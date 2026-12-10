@@ -1,3 +1,4 @@
+import type { NewMcpServer } from '../components/McpServersPanel';
 import type { AppStatusDto } from '../services/backend';
 import type {
   ActiveView,
@@ -34,6 +35,9 @@ export interface UltronStore {
   /** Libera uma pasta para arquivos; `false` se o Core recusou. */
   addFolder: (path: string) => Promise<boolean>;
   removeFolder: (path: string) => void;
+  /** Grava uma conexão MCP; `false` se o Core recusou. */
+  addMcpServer: (server: NewMcpServer) => Promise<boolean>;
+  removeMcpServer: (name: string) => void;
 
   providers: ProviderInfo[];
   coreState: CoreState;

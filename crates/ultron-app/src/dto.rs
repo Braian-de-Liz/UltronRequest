@@ -103,6 +103,20 @@ pub struct AppStatus {
     /// disponíveis para o motor Nativo.
     #[serde(default)]
     pub cli_tools: Vec<String>,
+    /// Servidores MCP externos ligados ao Ultron.
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerDto {
+    pub name: String,
+    pub connected: bool,
+    pub tools: usize,
+    pub detail: String,
+    /// `stdio` (programa local) ou `http`.
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

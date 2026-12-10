@@ -27,17 +27,19 @@ use uuid::Uuid;
 use crate::acp_policy::AcpPolicy;
 use crate::approval_server::{ApprovalServer, start_approval_server};
 use crate::approvals::UiApprovalGate;
-use crate::config::{AppConfig, NativeApi};
+use crate::config::{AppConfig, McpServerSettings, NativeApi};
 use crate::dto::{
-    AppStatus, ApprovalDto, AuditDto, FoldersDto, GraphDto, GraphEdgeDto, GraphNodeDto, MessageDto,
-    ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent, VaultStatus, VoiceStatus,
+    AppStatus, ApprovalDto, AuditDto, FoldersDto, GraphDto, GraphEdgeDto, GraphNodeDto,
+    McpServerDto, MessageDto, ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent, VaultStatus,
+    VoiceStatus,
 };
+use crate::external_mcp::ExternalMcps;
 use crate::gateway::{ActiveTurns, ToolGate, gateway_tools};
 use crate::memory::{
     McpHandle, SharedVault, VaultContext, open_vault, start_mcp, write_claude_mcp_config,
     write_private,
 };
-use crate::tools::{AppTools, default_tool_rules};
+use crate::tools::AppTools;
 use crate::voice::{CommandStt, CommandTts, decode_wav, detect_tts, speak_blocking};
 
 /// Id do motor Nativo na interface.
@@ -105,6 +107,10 @@ struct Inner {
     gateway: Arc<ToolGate<NativeAudit>>,
     /// Conversa em andamento de cada agente externo.
     turns: Arc<ActiveTurns>,
+    /// Regras das ferramentas (Ultron + MCPs externos).
+    tool_rules: Vec<ToolRule>,
+    /// MCPs externos ligados ao Ultron.
+    external: Arc<ExternalMcps>,
     /// Servidores MCP dos agentes ACP (vivos enquanto o app vive).
     _agent_mcps: Vec<McpHandle>,
 }
@@ -210,16 +216,11 @@ pub fn claude_tool_rules() -> Vec<ToolRule> {
         // Gmail...): podem ter efeito fora da máquina, então sempre modal.
         rule("mcp__*", RiskLevel::L2, true),
     ];
-    // Ferramentas do Ultron por MCP: quem decide é o gateway do Ultron
-    // (política + modal), dentro do servidor; o hook só deixa a chamada
-    // chegar até ele, para não pedir aprovação duas vezes.
-    let ultron_tools = default_tool_rules().into_iter().map(|r| r.tool).chain([
-        ultron_mcp::PROJECT_CONTEXT.to_owned(),
-        ultron_mcp::AGENT_SESSION_STATUS.to_owned(),
-    ]);
-    for tool in ultron_tools {
-        rules.push(rule(&format!("mcp__ultron__{tool}"), RiskLevel::L0, false));
-    }
+    // Ferramentas do Ultron por MCP (inclusive as dos MCPs externos ligados
+    // ao Ultron): quem decide é o gateway do Ultron (política + modal),
+    // dentro do servidor; o hook só deixa a chamada chegar até ele, para não
+    // pedir aprovação duas vezes.
+    rules.push(rule("mcp__ultron__*", RiskLevel::L0, false));
     rules
 }
 
@@ -335,6 +336,17 @@ impl UltronApp {
         if let Some(vault) = &vault {
             app_tools = app_tools.with_vault(vault.clone(), None);
         }
+        // MCPs externos do usuário, conectados uma vez para todos os cérebros.
+        let external = Arc::new(ExternalMcps::connect(&config.mcp_servers, &root).await);
+        for status in external.status() {
+            if status.connected {
+                tracing::info!(server = %status.name, tools = status.tools, "MCP externo conectado");
+            } else {
+                tracing::warn!(server = %status.name, detail = %status.detail, "MCP externo fora");
+            }
+        }
+        app_tools = app_tools.with_external(external.clone());
+        let tool_rules = app_tools.rules();
 
         // Gateway: cada chamada de agente externo às ferramentas do Ultron
         // passa pela política do Ultron e pelo modal de aprovação.
@@ -348,6 +360,7 @@ impl UltronApp {
             root.clone(),
             scope.clone(),
             std::time::Duration::from_secs(APPROVAL_WAIT_SECS),
+            tool_rules.clone(),
         ));
         let mut agent_mcps: Vec<McpHandle> = Vec::new();
 
@@ -675,7 +688,7 @@ impl UltronApp {
                     let policy = PolicyEngine::new(
                         PolicyConfig {
                             profile: config.profile,
-                            rules: default_tool_rules(),
+                            rules: tool_rules.clone(),
                         },
                         audit,
                     );
@@ -775,6 +788,8 @@ impl UltronApp {
                 acp_policies,
                 gateway,
                 turns,
+                tool_rules,
+                external,
                 _agent_mcps: agent_mcps,
             }),
         })
@@ -812,7 +827,87 @@ impl UltronApp {
             desktop_windows: NativeOsOperator::can_list_windows(),
             desktop_input: NativeOsOperator::can_drive_input(),
             cli_tools: i.cli_tools.clone(),
+            mcp_servers: self.mcp_servers(),
         }
+    }
+
+    /// Servidores MCP externos: os conectados agora e os gravados que só
+    /// entram ao reiniciar.
+    fn mcp_servers(&self) -> Vec<McpServerDto> {
+        let i = &self.inner;
+        let mut list: Vec<McpServerDto> = i
+            .external
+            .status()
+            .iter()
+            .map(|s| McpServerDto {
+                name: s.name.clone(),
+                connected: s.connected,
+                tools: s.tools,
+                detail: s.detail.clone(),
+                kind: String::new(),
+            })
+            .collect();
+        let saved = AppConfig::saved_mcp_servers(&i.data_dir).unwrap_or_default();
+        for server in &saved {
+            let kind = if server.url.is_some() {
+                "http"
+            } else {
+                "stdio"
+            };
+            match list.iter_mut().find(|s| s.name == server.name) {
+                Some(entry) => entry.kind = kind.to_owned(),
+                None => list.push(McpServerDto {
+                    name: server.name.clone(),
+                    connected: false,
+                    tools: 0,
+                    detail: String::from(if server.enabled {
+                        "conecta ao reiniciar o Ultron"
+                    } else {
+                        "desligado"
+                    }),
+                    kind: kind.to_owned(),
+                }),
+            }
+        }
+        list
+    }
+
+    /// Grava um servidor MCP externo no `config.json`. Conecta ao reiniciar.
+    pub fn add_mcp_server(&self, mut server: McpServerSettings) -> Result<(), AppError> {
+        server.name = server.name.trim().to_owned();
+        if !crate::external_mcp::valid_server_name(&server.name) {
+            return Err(AppError::Invalid(String::from(
+                "nome inválido: use letras, números, - e _ (até 24)",
+            )));
+        }
+        if server.command.is_some() == server.url.is_some() {
+            return Err(AppError::Invalid(String::from(
+                "informe o comando (programa local) ou o endereço (HTTP), só um",
+            )));
+        }
+        let data_dir = &self.inner.data_dir;
+        let mut saved =
+            AppConfig::saved_mcp_servers(data_dir).map_err(|e| AppError::Invalid(e.to_string()))?;
+        if saved.iter().any(|s| s.name == server.name) {
+            return Err(AppError::Invalid(format!(
+                "já existe um servidor '{}'",
+                server.name
+            )));
+        }
+        saved.push(server);
+        AppConfig::save_mcp_servers(data_dir, &saved).map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
+    pub fn remove_mcp_server(&self, name: &str) -> Result<(), AppError> {
+        let data_dir = &self.inner.data_dir;
+        let mut saved =
+            AppConfig::saved_mcp_servers(data_dir).map_err(|e| AppError::Invalid(e.to_string()))?;
+        let before = saved.len();
+        saved.retain(|s| s.name != name);
+        if saved.len() == before {
+            return Err(AppError::Invalid(format!("nenhum servidor '{name}'")));
+        }
+        AppConfig::save_mcp_servers(data_dir, &saved).map_err(|e| AppError::Invalid(e.to_string()))
     }
 
     pub fn profile(&self) -> AutonomyProfile {
@@ -902,7 +997,7 @@ impl UltronApp {
             native.replace_policy(PolicyEngine::new(
                 PolicyConfig {
                     profile,
-                    rules: default_tool_rules(),
+                    rules: i.tool_rules.clone(),
                 },
                 audit,
             ));

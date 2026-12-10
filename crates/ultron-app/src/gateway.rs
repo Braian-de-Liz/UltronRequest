@@ -26,7 +26,7 @@ use ultron_core::{ApprovalRequest, ApprovalResponse, UltronCore};
 use ultron_mcp::{Tool, ToolError, ToolOutput, ToolSpec};
 use ultron_security::{
     AuditSink, AutonomyProfile, PolicyConfig, PolicyDecision, PolicyEngine, PolicyRequest,
-    ScopeHandle, ToolCall, redact_json,
+    ScopeHandle, ToolCall, ToolRule, redact_json,
 };
 use uuid::Uuid;
 
@@ -48,7 +48,7 @@ e screenshot para ver o que está aberto antes de clicar ou digitar. Responda em
 Brasil, de forma curta e natural: a resposta pode ser falada em voz alta.";
 
 use crate::approvals::UiApprovalGate;
-use crate::tools::{AppTools, SCREENSHOT, default_tool_rules};
+use crate::tools::{AppTools, SCREENSHOT};
 
 /// Conversa do Ultron em andamento para cada agente (provedor → sessão).
 #[derive(Debug, Default)]
@@ -95,6 +95,8 @@ pub struct ToolGate<A: AuditSink + Send + 'static> {
     core: UltronCore,
     gate: Arc<UiApprovalGate>,
     engine: Mutex<PolicyEngine<A>>,
+    /// Regras das ferramentas (as do Ultron e as dos MCPs externos).
+    rules: Vec<ToolRule>,
     project: String,
     root: PathBuf,
     scope: ScopeHandle,
@@ -120,6 +122,7 @@ impl<A: AuditSink + Send + 'static> ToolGate<A> {
         root: impl Into<PathBuf>,
         scope: ScopeHandle,
         wait: Duration,
+        rules: Vec<ToolRule>,
     ) -> Self {
         Self {
             core,
@@ -127,10 +130,11 @@ impl<A: AuditSink + Send + 'static> ToolGate<A> {
             engine: Mutex::new(PolicyEngine::new(
                 PolicyConfig {
                     profile,
-                    rules: default_tool_rules(),
+                    rules: rules.clone(),
                 },
                 audit,
             )),
+            rules,
             project: project.into(),
             root: root.into(),
             scope,
@@ -143,7 +147,7 @@ impl<A: AuditSink + Send + 'static> ToolGate<A> {
         *self.engine.lock().unwrap_or_else(|e| e.into_inner()) = PolicyEngine::new(
             PolicyConfig {
                 profile,
-                rules: default_tool_rules(),
+                rules: self.rules.clone(),
             },
             audit,
         );
@@ -283,6 +287,14 @@ impl<A: AuditSink + Send + 'static> Tool for GatewayTool<A> {
             .authorize(session, &self.provider, self.name, &args)
             .await
             .map_err(ToolError::Failed)?;
+        if self.tools.is_external(self.name) {
+            return self
+                .tools
+                .call_external(self.name, args)
+                .await
+                .map(|text| ToolOutput::new(json!({ "result": text })))
+                .map_err(ToolError::Failed);
+        }
         let tools = self.tools.clone();
         let name = self.name;
         tokio::task::spawn_blocking(move || {
@@ -305,7 +317,7 @@ impl<A: AuditSink + Send + 'static> Tool for GatewayTool<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{LIST_WINDOWS, PRESS_KEYS};
+    use crate::tools::{LIST_WINDOWS, PRESS_KEYS, default_tool_rules};
     use ultron_core::{CoreConfig, Ports};
     use ultron_desktop::FakeOsOperator;
     use ultron_testkit::RecordingAudit;
@@ -335,6 +347,7 @@ mod tests {
             dir.path(),
             ScopeHandle::default(),
             Duration::from_secs(5),
+            default_tool_rules(),
         ));
         let turns = Arc::new(ActiveTurns::default());
         let app_tools = AppTools::new(dir.path()).with_os(os.clone());

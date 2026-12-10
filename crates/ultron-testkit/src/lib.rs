@@ -10,7 +10,7 @@ mod llm;
 mod tools;
 
 pub use agent::{ScriptedAgent, ScriptedTurn};
-pub use fake_acp::fake_acp_path;
+pub use fake_acp::{fake_acp_path, fake_mcp_path};
 pub use fake_claude::{FakeClaudeScript, fake_claude_path, read_fake_claude_log, ultron_hook_path};
 pub use llm::ScriptedLlm;
 pub use tools::{FakeTools, ManualClockSleeper, RecordingAudit, ScriptedApprovals};

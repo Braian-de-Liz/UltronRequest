@@ -285,6 +285,8 @@ export function useDemoStore(): UltronStore {
     setSpeakReplies: () => {},
     addFolder: async () => false,
     removeFolder: () => {},
+    addMcpServer: async () => false,
+    removeMcpServer: () => {},
     providers: DEFAULT_PROVIDERS,
     coreState,
     activeView,

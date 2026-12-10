@@ -170,6 +170,36 @@ dele, isso foge do Ultron: deixe as permissões do `agy` no modo que pergunta.
 A ponte stdio é do `ultron-hook` (contrato 3): depois de atualizar,
 recompile com `cargo build -p ultron-security --bin ultron-hook`.
 
+## Conexões MCP do próprio Ultron
+
+Servidores MCP (Gmail, GitHub, Spotify, Notion...) ligados uma vez no
+Ultron valem para **todos os cérebros**: o motor Nativo chama direto e o
+Claude Code, o Antigravity e o Kiro recebem pelo MCP do Ultron. Adicione
+nas Configurações (*Conexões (MCP)*) ou no `config.json`:
+
+```json
+"mcp_servers": [
+  { "name": "github", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
+    "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}" } },
+  { "name": "spotify", "url": "https://exemplo.com/mcp",
+    "headers": { "Authorization": "Bearer ${SPOTIFY_MCP_TOKEN}" },
+    "allow": ["search"] }
+]
+```
+
+- Por `command` (programa local por stdio; `npx` do npm funciona no
+  Windows) ou por `url` (HTTP, só `https`, ou `http` em 127.0.0.1).
+  Servidores que pedem login por OAuth ainda não são suportados: use um
+  token em `headers`.
+- `${VARIAVEL}` em `env` e `headers` vem do ambiente, para o token não
+  ficar no arquivo.
+- As ferramentas viram `ext_<servidor>_<ferramenta>`. Toda ferramenta
+  externa pede aprovação em qualquer perfil (efeito externo); só as listadas
+  em `allow` rodam sem perguntar (auditadas). A descrição vinda do servidor
+  é tratada como dado não confiável e nunca muda a política.
+- Conexões novas entram ao reiniciar o Ultron; um servidor que falha
+  aparece nas Configurações com o motivo, sem derrubar o resto.
+
 ## Programas sem integração (CLI-Anything)
 
 O [CLI-Anything](https://github.com/HKUDS/CLI-Anything) (Apache-2.0) faz o

@@ -29,6 +29,9 @@ pub struct AppConfig {
     pub antigravity: AntigravitySettings,
     pub native: Option<NativeSettings>,
     pub voice: VoiceSettings,
+    /// Servidores MCP externos (Gmail, GitHub, Spotify...) ligados ao
+    /// próprio Ultron: as ferramentas deles valem para todos os cérebros.
+    pub mcp_servers: Vec<McpServerSettings>,
     /// Atalho global que chama o Ultron de qualquer lugar (app desktop).
     /// Vazio desliga. `ULTRON_HOTKEY` substitui.
     pub hotkey: String,
@@ -51,6 +54,42 @@ impl Default for AppConfig {
             native: None,
             voice: VoiceSettings::default(),
             hotkey: String::from(DEFAULT_HOTKEY),
+            mcp_servers: Vec::new(),
+        }
+    }
+}
+
+/// Um servidor MCP externo. Por `command` (stdio, processo local, como
+/// `npx -y @modelcontextprotocol/server-github`) ou por `url` (HTTP).
+/// Valores de `env` e `headers` aceitam `${VARIAVEL}` do ambiente, para o
+/// token não ficar no `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpServerSettings {
+    /// Nome curto (letras, números, `-`, `_`): entra no nome das ferramentas.
+    pub name: String,
+    pub enabled: bool,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    pub url: Option<String>,
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// Ferramentas só de leitura deste servidor que podem rodar sem pedir
+    /// aprovação (ficam auditadas). As outras sempre pedem.
+    pub allow: Vec<String>,
+}
+
+impl Default for McpServerSettings {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            enabled: true,
+            command: None,
+            args: Vec::new(),
+            env: std::collections::BTreeMap::new(),
+            url: None,
+            headers: std::collections::BTreeMap::new(),
+            allow: Vec::new(),
         }
     }
 }
@@ -170,6 +209,28 @@ impl AppConfig {
     /// Grava só `extra_folders` no `config.json`, preservando o resto do
     /// arquivo como o usuário escreveu (variáveis de ambiente não entram).
     pub fn save_extra_folders(data_dir: &Path, folders: &[PathBuf]) -> Result<(), ConfigError> {
+        Self::save_field(data_dir, "extra_folders", serde_json::json!(folders))
+    }
+
+    /// Servidores MCP gravados no `config.json` (sem as variáveis de ambiente).
+    pub fn saved_mcp_servers(data_dir: &Path) -> Result<Vec<McpServerSettings>, ConfigError> {
+        let path = data_dir.join(Self::FILE_NAME);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(serde_json::from_str::<Self>(&text)?.mcp_servers),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(source) => Err(ConfigError::Read { path, source }),
+        }
+    }
+
+    pub fn save_mcp_servers(
+        data_dir: &Path,
+        servers: &[McpServerSettings],
+    ) -> Result<(), ConfigError> {
+        Self::save_field(data_dir, "mcp_servers", serde_json::json!(servers))
+    }
+
+    /// Troca um campo do `config.json` preservando o resto do arquivo.
+    fn save_field(data_dir: &Path, key: &str, value: serde_json::Value) -> Result<(), ConfigError> {
         let path = data_dir.join(Self::FILE_NAME);
         let mut doc = match std::fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str::<serde_json::Value>(&text)?,
@@ -179,7 +240,7 @@ impl AppConfig {
         if !doc.is_object() {
             doc = serde_json::json!({});
         }
-        doc["extra_folders"] = serde_json::json!(folders);
+        doc[key] = value;
         let text = serde_json::to_vec_pretty(&doc).unwrap_or_default();
         std::fs::write(&path, text).map_err(|source| ConfigError::Write { path, source })
     }

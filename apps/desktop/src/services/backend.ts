@@ -33,6 +33,16 @@ export interface AppStatusDto {
   cliTools?: string[];
   /** Pastas onde o Ultron mexe em arquivos (ausente em Cores antigos). */
   folders?: FoldersDto;
+  /** Servidores MCP externos ligados ao Ultron (ausente em Cores antigos). */
+  mcpServers?: McpServerDto[];
+}
+
+export interface McpServerDto {
+  name: string;
+  connected: boolean;
+  tools: number;
+  detail: string;
+  kind: string;
 }
 
 export interface FoldersDto {

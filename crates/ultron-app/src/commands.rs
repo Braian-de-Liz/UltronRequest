@@ -21,6 +21,8 @@ pub const COMMANDS: &[&str] = &[
     "set_profile",
     "add_folder",
     "remove_folder",
+    "add_mcp_server",
+    "remove_mcp_server",
     "audit_log",
     "knowledge_graph",
     "transcribe",
@@ -91,6 +93,39 @@ pub async fn invoke(app: &UltronApp, command: &str, args: Value) -> Result<Value
         "remove_folder" => {
             let path: String = arg(&args, "path")?;
             app.remove_folder(&path).map_err(e)?;
+            to_value(app.status())
+        }
+        "add_mcp_server" => {
+            let name: String = arg(&args, "name")?;
+            let text = |key: &str| {
+                args.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+            };
+            let mut server = crate::config::McpServerSettings {
+                name,
+                url: text("url"),
+                ..Default::default()
+            };
+            // Linha de comando: primeiro o programa, depois os argumentos.
+            if let Some(line) = text("command") {
+                let mut parts = line.split_whitespace().map(str::to_owned);
+                server.command = parts.next();
+                server.args = parts.collect();
+            }
+            if let Some(token) = text("token") {
+                server
+                    .headers
+                    .insert(String::from("Authorization"), format!("Bearer {token}"));
+            }
+            app.add_mcp_server(server).map_err(e)?;
+            to_value(app.status())
+        }
+        "remove_mcp_server" => {
+            let name: String = arg(&args, "name")?;
+            app.remove_mcp_server(&name).map_err(e)?;
             to_value(app.status())
         }
         "audit_log" => {

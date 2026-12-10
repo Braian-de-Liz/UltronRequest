@@ -27,6 +27,7 @@ import type {
   VoiceState,
 } from '../types/ultron';
 import type { UltronStore } from './types';
+import type { NewMcpServer } from '../components/McpServersPanel';
 
 const PROVIDER_PREFERENCE = ['claude-code', 'native-engine', 'antigravity-acp', 'kiro-acp'];
 
@@ -608,6 +609,31 @@ export function useCoreStore(backend: Backend): UltronStore {
     [backend, fail],
   );
 
+  const addMcpServer = useCallback(
+    (server: NewMcpServer) =>
+      backend
+        .invoke<AppStatusDto>('add_mcp_server', { ...server })
+        .then((st) => {
+          setStatus(st);
+          return true;
+        })
+        .catch((err: unknown) => {
+          fail(err);
+          return false;
+        }),
+    [backend, fail],
+  );
+
+  const removeMcpServer = useCallback(
+    (name: string) => {
+      backend
+        .invoke<AppStatusDto>('remove_mcp_server', { name })
+        .then(setStatus)
+        .catch(fail);
+    },
+    [backend, fail],
+  );
+
   const sendRef = useRef(sendMessage);
   sendRef.current = sendMessage;
 
@@ -818,6 +844,8 @@ export function useCoreStore(backend: Backend): UltronStore {
     cancelTurn,
     addFolder,
     removeFolder,
+    addMcpServer,
+    removeMcpServer,
     graph,
     refreshAudit,
     refreshGraph,

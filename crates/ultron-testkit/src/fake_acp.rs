@@ -11,9 +11,21 @@ fn modified(path: &Path) -> Option<SystemTime> {
 /// Localiza o binário `fake-acp` compilado, compilando-o se não existe ou se
 /// o código-fonte é mais novo (um binário velho seria usado em silêncio).
 pub fn fake_acp_path() -> PathBuf {
-    let exe_name = format!("fake-acp{}", std::env::consts::EXE_SUFFIX);
+    test_binary("fake-acp")
+}
+
+/// Localiza o `fake-mcp` (servidor MCP por stdio para testes).
+pub fn fake_mcp_path() -> PathBuf {
+    test_binary("fake-mcp")
+}
+
+fn test_binary(bin: &str) -> PathBuf {
+    let exe_name = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let source = manifest_dir.join("src").join("bin").join("fake-acp.rs");
+    let source = manifest_dir
+        .join("src")
+        .join("bin")
+        .join(format!("{bin}.rs"));
     let fresh = |bin: &Path| match (modified(bin), modified(&source)) {
         (Some(bin), Some(src)) => bin >= src,
         (Some(_), None) => true,
@@ -43,7 +55,7 @@ pub fn fake_acp_path() -> PathBuf {
     let candidate = workspace_root.join("target").join("debug").join(&exe_name);
     if !fresh(&candidate) {
         let _ = Command::new("cargo")
-            .args(["build", "-p", "ultron-testkit", "--bin", "fake-acp"])
+            .args(["build", "-p", "ultron-testkit", "--bin", bin])
             .current_dir(&workspace_root)
             .status();
     }

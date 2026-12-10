@@ -22,6 +22,7 @@ use ultron_providers::{LlmImage, ToolDefinition};
 use ultron_security::{RiskLevel, ScopeHandle, ToolRule, normalize_in};
 
 use crate::cli_anything::{self, Harness};
+use crate::external_mcp::ExternalMcps;
 
 pub const READ_FILE: &str = "read_file";
 pub const LIST_DIR: &str = "list_dir";
@@ -135,6 +136,8 @@ pub struct AppTools {
     /// Pastas liberadas (vazio: só `root`).
     scope: ScopeHandle,
     system: Option<Arc<dyn SystemControl>>,
+    /// Servidores MCP externos ligados ao Ultron.
+    external: Option<Arc<ExternalMcps>>,
     /// Alterações de arquivo feitas pelo Ultron, da mais antiga à mais nova.
     undo: Arc<Mutex<Vec<UndoEntry>>>,
 }
@@ -169,7 +172,34 @@ impl AppTools {
             captures: Arc::new(Mutex::new(HashMap::new())),
             scope: ScopeHandle::default(),
             system: None,
+            external: None,
             undo: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Ferramentas dos servidores MCP externos.
+    pub fn with_external(mut self, external: Arc<ExternalMcps>) -> Self {
+        self.external = Some(external);
+        self
+    }
+
+    /// Regras da política: as do Ultron e as dos MCPs externos.
+    pub fn rules(&self) -> Vec<ToolRule> {
+        let mut rules = default_tool_rules();
+        if let Some(external) = &self.external {
+            rules.extend(external.rules());
+        }
+        rules
+    }
+
+    pub fn is_external(&self, tool: &str) -> bool {
+        self.external.as_ref().is_some_and(|e| e.is_external(tool))
+    }
+
+    pub async fn call_external(&self, tool: &str, input: Value) -> Result<String, String> {
+        match &self.external {
+            Some(external) => external.call(tool, input).await,
+            None => Err(format!("ferramenta desconhecida: {tool}")),
         }
     }
 
@@ -794,6 +824,12 @@ fn def(name: &str, description: &str, schema: Value) -> ToolDefinition {
 #[async_trait]
 impl ToolRuntime for AppTools {
     async fn run(&self, call: ToolExecution) -> ToolOutput {
+        if self.is_external(&call.tool) {
+            return match self.call_external(&call.tool, call.input.clone()).await {
+                Ok(text) => ToolOutput::ok(text),
+                Err(text) => ToolOutput::err(text),
+            };
+        }
         let this = self.clone();
         let tool = call.tool.clone();
         let input = call.input.clone();
@@ -1020,6 +1056,9 @@ impl AppTools {
                 "Manda um arquivo ou pasta para a Lixeira (dá para restaurar de lá). Use em vez de apagar. Pede aprovação.",
                 json!({ "type": "object", "properties": { "path": path.clone() }, "required": ["path"] }),
             ));
+        }
+        if let Some(external) = &self.external {
+            defs.extend(external.definitions());
         }
         if !self.cli.is_empty() {
             let program = json!({

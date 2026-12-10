@@ -15,7 +15,7 @@ mod scope;
 mod server;
 mod tools;
 
-pub use client::{ExternalToolSpec, McpClient, McpClientError};
+pub use client::{ExternalToolSpec, McpClient, McpClientError, parse_response, parse_tool_list};
 pub use loopback::{LoopbackError, LoopbackMcpServer};
 pub use scope::ProjectScope;
 pub use server::{BUILTIN_TOOLS, McpServer, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};

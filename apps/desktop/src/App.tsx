@@ -17,6 +17,7 @@ import {
 import { AgentMonitorPanel } from './components/AgentMonitorPanel';
 import { ApprovalModal } from './components/ApprovalModal';
 import { FoldersPanel } from './components/FoldersPanel';
+import { McpServersPanel } from './components/McpServersPanel';
 import { KnowledgeGraph3D } from './components/KnowledgeGraph3D';
 import { ParticleModel } from './components/ParticleModel';
 import { disintegrate } from './effects/disintegrate';
@@ -301,6 +302,13 @@ export function App() {
               folders={store.status.folders}
               onAdd={store.addFolder}
               onRemove={store.removeFolder}
+            />
+          )}
+          {isCore && store.status && (
+            <McpServersPanel
+              servers={store.status.mcpServers ?? []}
+              onAdd={store.addMcpServer}
+              onRemove={store.removeMcpServer}
             />
           )}
           {isCore && store.status?.voice.tts && (
