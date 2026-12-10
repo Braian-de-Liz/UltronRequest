@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use ultron_core::{
     CoreConfig, CoreError, NativeConfig, NativeEngine, NativeError, Ports, UltronCore,
 };
-use ultron_desktop::NativeOsOperator;
+use ultron_desktop::{NativeOsOperator, NativeSystemControl};
 use ultron_events::{Subscriber, types};
 use ultron_providers::{
     AcpConfig, AcpMcpServer, AcpProvider, AcpStdioServer, CLAUDE_CODE_ID, ClaudeCodeConfig,
@@ -330,6 +330,7 @@ impl UltronApp {
         let mut app_tools = AppTools::new(&root)
             .with_scope(scope.clone())
             .with_os(os.clone())
+            .with_system(Arc::new(NativeSystemControl::new()))
             .with_cli_harnesses(cli_harnesses);
         if let Some(vault) = &vault {
             app_tools = app_tools.with_vault(vault.clone(), None);

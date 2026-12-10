@@ -14,7 +14,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use ultron_core::{ToolExecution, ToolOutput, ToolRuntime};
-use ultron_desktop::{OsOperator, Screenshot, find_window, parse_point};
+use ultron_desktop::{
+    OsOperator, PowerAction, Screenshot, SystemControl, find_window, parse_point,
+};
 use ultron_memory::VaultIndex;
 use ultron_providers::{LlmImage, ToolDefinition};
 use ultron_security::{RiskLevel, ScopeHandle, ToolRule, normalize_in};
@@ -38,6 +40,20 @@ pub const SCREENSHOT: &str = "screenshot";
 pub const CLI_LIST: &str = "cli_list";
 pub const CLI_HELP: &str = "cli_help";
 pub const CLI_RUN: &str = "cli_run";
+pub const CLIPBOARD_READ: &str = "clipboard_read";
+pub const CLIPBOARD_WRITE: &str = "clipboard_write";
+pub const SET_VOLUME: &str = "set_volume";
+pub const SET_BRIGHTNESS: &str = "set_brightness";
+pub const LOCK_SCREEN: &str = "lock_screen";
+pub const POWER: &str = "power";
+pub const OPEN_FOLDER: &str = "open_folder";
+pub const TRASH_FILE: &str = "trash_file";
+pub const UNDO_LAST_CHANGE: &str = "undo_last_change";
+
+/// Quantas alterações de arquivo dá para desfazer.
+const MAX_UNDO: usize = 20;
+/// Arquivos maiores que isso não guardam cópia (não dá para desfazer).
+const MAX_UNDO_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Tempo limite de um comando dos CLIs do CLI-Anything (render no Blender,
 /// exportação no LibreOffice... podem demorar).
@@ -89,6 +105,19 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         rule(CLI_LIST, RiskLevel::L0, false),
         rule(CLI_HELP, RiskLevel::L1, false),
         rule(CLI_RUN, RiskLevel::L2, true),
+        // Área de transferência: pode ter senha copiada e vai para o modelo;
+        // escrever substitui o que o usuário copiou. Auditado.
+        rule(CLIPBOARD_READ, RiskLevel::L1, false),
+        rule(CLIPBOARD_WRITE, RiskLevel::L1, false),
+        rule(SET_VOLUME, RiskLevel::L1, false),
+        rule(SET_BRIGHTNESS, RiskLevel::L1, false),
+        rule(LOCK_SCREEN, RiskLevel::L1, false),
+        rule(OPEN_FOLDER, RiskLevel::L1, false),
+        // Desligar perde o que não foi salvo: sempre aprovação.
+        rule(POWER, RiskLevel::L2, true),
+        // Lixeira e desfazer mexem em arquivos: aprovação (como write_file).
+        rule(TRASH_FILE, RiskLevel::L2, false),
+        rule(UNDO_LAST_CHANGE, RiskLevel::L2, false),
     ]
 }
 
@@ -105,6 +134,17 @@ pub struct AppTools {
     captures: Arc<Mutex<HashMap<String, f64>>>,
     /// Pastas liberadas (vazio: só `root`).
     scope: ScopeHandle,
+    system: Option<Arc<dyn SystemControl>>,
+    /// Alterações de arquivo feitas pelo Ultron, da mais antiga à mais nova.
+    undo: Arc<Mutex<Vec<UndoEntry>>>,
+}
+
+/// Como era o arquivo antes de uma escrita do Ultron.
+#[derive(Debug, Clone)]
+struct UndoEntry {
+    path: PathBuf,
+    /// `None`: o arquivo não existia (desfazer apaga).
+    previous: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for AppTools {
@@ -128,6 +168,154 @@ impl AppTools {
             cli: Arc::new(Vec::new()),
             captures: Arc::new(Mutex::new(HashMap::new())),
             scope: ScopeHandle::default(),
+            system: None,
+            undo: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Controles do sistema (área de transferência, volume, energia...).
+    pub fn with_system(mut self, system: Arc<dyn SystemControl>) -> Self {
+        self.system = Some(system);
+        self
+    }
+
+    fn system(&self) -> Result<&Arc<dyn SystemControl>, String> {
+        self.system
+            .as_ref()
+            .ok_or_else(|| String::from("controles do sistema desligados"))
+    }
+
+    fn system_call(&self, tool: &str, input: &Value) -> Result<String, String> {
+        let system = self.system()?;
+        let percent = |field: &str| -> Result<Option<u8>, String> {
+            match input.get(field) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| *n <= 100)
+                    .map(|n| Some(n as u8))
+                    .ok_or_else(|| format!("'{field}' deve ser um número de 0 a 100")),
+            }
+        };
+        match tool {
+            CLIPBOARD_READ => {
+                let text = system.clipboard_text().map_err(|e| e.to_string())?;
+                Ok(if text.is_empty() {
+                    String::from("(área de transferência vazia ou sem texto)")
+                } else if text.len() > MAX_READ_BYTES {
+                    let mut end = MAX_READ_BYTES;
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    format!("{}\n… [truncado]", &text[..end])
+                } else {
+                    text
+                })
+            }
+            CLIPBOARD_WRITE => {
+                let text = str_field(input, "text")?;
+                system.set_clipboard_text(text).map_err(|e| e.to_string())?;
+                Ok(format!("copiado ({} caracteres)", text.chars().count()))
+            }
+            SET_VOLUME => {
+                let level = percent("level")?;
+                let muted = input.get("muted").and_then(Value::as_bool);
+                if level.is_none() && muted.is_none() {
+                    return Err(String::from("informe 'level' (0-100) ou 'muted'"));
+                }
+                system.set_volume(level, muted).map_err(|e| e.to_string())
+            }
+            SET_BRIGHTNESS => {
+                let level = percent("level")?
+                    .ok_or_else(|| String::from("campo obrigatório 'level' (0-100) ausente"))?;
+                system.set_brightness(level).map_err(|e| e.to_string())?;
+                Ok(format!("brilho em {level}%"))
+            }
+            LOCK_SCREEN => {
+                system.lock_screen().map_err(|e| e.to_string())?;
+                Ok(String::from("tela bloqueada"))
+            }
+            POWER => {
+                let raw = str_field(input, "action")?;
+                let action = PowerAction::parse(raw).ok_or_else(|| {
+                    format!("ação '{raw}' desconhecida: use shutdown, restart ou sleep")
+                })?;
+                system.power(action).map_err(|e| e.to_string())?;
+                Ok(format!("pedido para {} enviado", action.label()))
+            }
+            OPEN_FOLDER => {
+                let raw = input.get("path").and_then(Value::as_str).unwrap_or(".");
+                let path = self.resolve(raw)?;
+                if !path.exists() {
+                    return Err(format!("não existe: {}", self.rel(&path)));
+                }
+                system
+                    .open_in_file_manager(&path)
+                    .map_err(|e| e.to_string())?;
+                Ok(format!("aberto: {}", path.display()))
+            }
+            TRASH_FILE => {
+                let path = self.resolve(str_field(input, "path")?)?;
+                if !path.exists() {
+                    return Err(format!("não existe: {}", self.rel(&path)));
+                }
+                let root = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+                if path == root || self.scope.get().roots.contains(&path) {
+                    return Err(String::from(
+                        "não mando para a lixeira uma pasta liberada inteira",
+                    ));
+                }
+                system.move_to_trash(&path).map_err(|e| e.to_string())?;
+                Ok(format!(
+                    "na lixeira (dá para restaurar de lá): {}",
+                    self.rel(&path)
+                ))
+            }
+            other => Err(format!("ferramenta desconhecida: {other}")),
+        }
+    }
+
+    /// Guarda como o arquivo está antes de o Ultron mudar.
+    fn remember(&self, path: &Path) {
+        let previous = match std::fs::metadata(path) {
+            Ok(meta) if meta.len() > MAX_UNDO_BYTES => return,
+            Ok(_) => match std::fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(_) => return,
+            },
+            Err(_) => None,
+        };
+        let mut undo = self.undo.lock().unwrap_or_else(|e| e.into_inner());
+        undo.push(UndoEntry {
+            path: path.to_path_buf(),
+            previous,
+        });
+        if undo.len() > MAX_UNDO {
+            undo.remove(0);
+        }
+    }
+
+    fn undo_last_change(&self) -> Result<String, String> {
+        let entry = self
+            .undo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+            .ok_or_else(|| String::from("nada para desfazer nesta sessão do Ultron"))?;
+        let shown = self.rel(&entry.path);
+        match entry.previous {
+            Some(bytes) => {
+                std::fs::write(&entry.path, bytes)
+                    .map_err(|e| format!("não foi possível restaurar {shown}: {e}"))?;
+                Ok(format!("restaurado como estava antes: {shown}"))
+            }
+            None => {
+                if entry.path.exists() {
+                    std::fs::remove_file(&entry.path)
+                        .map_err(|e| format!("não foi possível remover {shown}: {e}"))?;
+                }
+                Ok(format!("removido (não existia antes): {shown}"))
+            }
         }
     }
 
@@ -351,6 +539,7 @@ impl AppTools {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("não foi possível criar a pasta: {e}"))?;
         }
+        self.remember(&path);
         std::fs::write(&path, content).map_err(|e| format!("não foi possível gravar: {e}"))?;
         Ok(format!(
             "gravado: {} ({} bytes)",
@@ -641,6 +830,9 @@ impl AppTools {
             LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | LAUNCH_APP | TYPE_TEXT
             | CLICK_ELEMENT | PRESS_KEYS => self.os_call(tool, input),
             CLI_LIST | CLI_HELP | CLI_RUN => self.cli_call(tool, input),
+            CLIPBOARD_READ | CLIPBOARD_WRITE | SET_VOLUME | SET_BRIGHTNESS | LOCK_SCREEN
+            | POWER | OPEN_FOLDER | TRASH_FILE => self.system_call(tool, input),
+            UNDO_LAST_CHANGE => self.undo_last_change(),
             other => Err(format!("ferramenta desconhecida: {other}")),
         }
     }
@@ -778,6 +970,55 @@ impl AppTools {
                     },
                     "required": ["window", "element"],
                 }),
+            ));
+        }
+        defs.push(def(
+            UNDO_LAST_CHANGE,
+            "Desfaz a última alteração de arquivo feita pelo Ultron (write_file): volta o conteúdo anterior, ou apaga se o arquivo não existia. Pode ser chamada de novo para desfazer a anterior. Pede aprovação.",
+            json!({ "type": "object", "properties": {} }),
+        ));
+        if self.system.is_some() {
+            let empty = json!({ "type": "object", "properties": {} });
+            let level = json!({ "type": "integer", "minimum": 0, "maximum": 100 });
+            defs.push(def(
+                CLIPBOARD_READ,
+                "Lê o texto da área de transferência (o que o usuário copiou).",
+                empty.clone(),
+            ));
+            defs.push(def(
+                CLIPBOARD_WRITE,
+                "Coloca um texto na área de transferência, pronto para o usuário colar.",
+                json!({ "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] }),
+            ));
+            defs.push(def(
+                SET_VOLUME,
+                "Ajusta o volume do alto-falante padrão (level 0-100) e/ou liga e desliga o mudo (muted).",
+                json!({ "type": "object", "properties": { "level": level, "muted": { "type": "boolean" } } }),
+            ));
+            defs.push(def(
+                SET_BRIGHTNESS,
+                "Ajusta o brilho da tela (0-100). Funciona em telas de notebook; monitores externos costumam não aceitar.",
+                json!({ "type": "object", "properties": { "level": level }, "required": ["level"] }),
+            ));
+            defs.push(def(LOCK_SCREEN, "Bloqueia a tela (como Win+L).", empty));
+            defs.push(def(
+                POWER,
+                "Desliga (shutdown), reinicia (restart) ou suspende (sleep) o computador. Sempre pede aprovação; avise antes que o que não foi salvo pode se perder.",
+                json!({
+                    "type": "object",
+                    "properties": { "action": { "type": "string", "enum": ["shutdown", "restart", "sleep"] } },
+                    "required": ["action"],
+                }),
+            ));
+            defs.push(def(
+                OPEN_FOLDER,
+                "Abre uma pasta no gerenciador de arquivos (Explorer); se for arquivo, mostra ele selecionado.",
+                json!({ "type": "object", "properties": { "path": path.clone() } }),
+            ));
+            defs.push(def(
+                TRASH_FILE,
+                "Manda um arquivo ou pasta para a Lixeira (dá para restaurar de lá). Use em vez de apagar. Pede aprovação.",
+                json!({ "type": "object", "properties": { "path": path.clone() }, "required": ["path"] }),
             ));
         }
         if !self.cli.is_empty() {

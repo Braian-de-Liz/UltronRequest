@@ -1,6 +1,6 @@
 //! Fora do Windows: toda operação devolve `Unsupported`.
 
-use crate::{Capture, Chord, ErrorKind, Process, Result, StartApp, WinError, Window};
+use crate::{Capture, Chord, ErrorKind, Process, Result, StartApp, Volume, WinError, Window};
 
 fn unsupported<T>() -> Result<T> {
     Err(WinError::new(
@@ -50,5 +50,13 @@ pub fn capture_window(_hwnd: isize) -> Result<Capture> {
 }
 
 pub fn press_keys(_hwnd: Option<isize>, _chords: Vec<Chord>) -> Result<()> {
+    unsupported()
+}
+
+pub fn set_volume(_level: Option<f32>, _muted: Option<bool>) -> Result<Volume> {
+    unsupported()
+}
+
+pub fn lock_workstation() -> Result<()> {
     unsupported()
 }

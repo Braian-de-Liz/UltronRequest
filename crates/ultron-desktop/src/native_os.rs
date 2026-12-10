@@ -85,7 +85,7 @@ impl NativeOsOperator {
     }
 }
 
-fn which(program: &str) -> bool {
+pub(crate) fn which(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|dir| {
             let candidate = dir.join(program);
@@ -98,7 +98,11 @@ fn run(program: &str, args: &[&str]) -> Result<String, DesktopError> {
     run_env(program, args, &[])
 }
 
-fn run_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String, DesktopError> {
+pub(crate) fn run_env(
+    program: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<String, DesktopError> {
     let mut command = Command::new(program);
     command.args(args);
     for (k, v) in env {
@@ -121,7 +125,7 @@ fn run_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String,
 
 /// Roda o comando sem entrada, lê as saídas e mata o processo se passar do
 /// prazo. Devolve (código de saída — `None` se estourou o prazo —, stdout, stderr).
-fn run_with_timeout(
+pub(crate) fn run_with_timeout(
     mut command: Command,
     timeout: Duration,
 ) -> std::io::Result<(Option<i32>, String, String)> {

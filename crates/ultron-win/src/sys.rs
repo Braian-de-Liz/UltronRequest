@@ -65,8 +65,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::System::Com::CLSCTX_ALL;
+use windows::Win32::System::Shutdown::LockWorkStation;
+
 use crate::{
-    Capture, Chord, ErrorKind, Process, Result, StartApp, Stroke, WinError, Window, best_match,
+    Capture, Chord, ErrorKind, Process, Result, StartApp, Stroke, Volume, WinError, Window,
+    best_match,
 };
 
 /// Quanto esperar a busca de um elemento (árvores grandes, como navegadores).
@@ -1001,4 +1007,45 @@ pub fn start_menu_apps() -> Result<Vec<StartApp>> {
         }
         Ok(apps)
     })
+}
+
+// ---------------------------------------------------------------------------
+// Sistema: volume e bloqueio.
+
+pub fn set_volume(level: Option<f32>, muted: Option<bool>) -> Result<Volume> {
+    on_thread(Some(COINIT_MULTITHREADED), move || {
+        // SAFETY: cria o enumerador de dispositivos de áudio no COM desta
+        // thread; a interface é liberada ao sair de escopo.
+        let enumerator: IMMDeviceEnumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| failed("áudio", e))?;
+        // SAFETY: consulta o alto-falante padrão; sem ponteiros nossos.
+        let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
+            .map_err(|e| failed("nenhum alto-falante padrão", e))?;
+        // SAFETY: ativa a interface de volume do dispositivo, sem parâmetros.
+        let endpoint: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None) }
+            .map_err(|e| failed("controle de volume", e))?;
+        if let Some(level) = level {
+            // SAFETY: valor já validado em 0..=1; contexto de evento nulo.
+            unsafe { endpoint.SetMasterVolumeLevelScalar(level, std::ptr::null()) }
+                .map_err(|e| failed("mudar o volume", e))?;
+        }
+        if let Some(muted) = muted {
+            // SAFETY: liga ou desliga o mudo; contexto de evento nulo.
+            unsafe { endpoint.SetMute(muted, std::ptr::null()) }.map_err(|e| failed("mudo", e))?;
+        }
+        // SAFETY: leituras simples do estado atual.
+        let level = unsafe { endpoint.GetMasterVolumeLevelScalar() }
+            .map_err(|e| failed("ler o volume", e))?;
+        // SAFETY: ver acima.
+        let muted = unsafe { endpoint.GetMute() }
+            .map_err(|e| failed("ler o mudo", e))?
+            .as_bool();
+        Ok(Volume { level, muted })
+    })
+}
+
+pub fn lock_workstation() -> Result<()> {
+    // SAFETY: sem argumentos; só pede ao Windows para bloquear a sessão.
+    unsafe { LockWorkStation() }.map_err(|e| failed("bloquear a sessão", e))
 }

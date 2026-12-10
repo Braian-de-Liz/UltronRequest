@@ -7,6 +7,7 @@ mod native_os;
 mod os;
 mod procedures;
 mod screen;
+mod system;
 
 pub use browser::{BrowserAction, LocalBrowserEngine, LocalHtmlPage, browser_tool_rules};
 pub use error::DesktopError;
@@ -18,6 +19,7 @@ pub use os::{
 };
 pub use procedures::{ProcedureRecorder, ProcedureStep, RecordedProcedure, replay_procedure};
 pub use screen::{PixelLayout, Screenshot};
+pub use system::{FakeSystemControl, NativeSystemControl, PowerAction, SystemControl, parse_wpctl};
 
 /// Utilidades de imagem das capturas (redução, PNG, base64).
 pub mod image {

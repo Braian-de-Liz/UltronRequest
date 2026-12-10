@@ -345,6 +345,32 @@ pub fn shell_open(target: &str, parameters: &str) -> Result<Option<u32>> {
     sys::shell_open(target, parameters)
 }
 
+/// Volume do alto-falante padrão: nível de 0,0 a 1,0 e se está mudo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Volume {
+    pub level: f32,
+    pub muted: bool,
+}
+
+/// Lê e, se pedido, muda o volume do dispositivo de saída padrão. Devolve o
+/// estado depois da mudança.
+pub fn set_volume(level: Option<f32>, muted: Option<bool>) -> Result<Volume> {
+    if let Some(level) = level
+        && !(0.0..=1.0).contains(&level)
+    {
+        return Err(WinError::new(
+            ErrorKind::Failed,
+            "volume deve ficar entre 0 e 100",
+        ));
+    }
+    sys::set_volume(level, muted)
+}
+
+/// Bloqueia a sessão (como Win+L).
+pub fn lock_workstation() -> Result<()> {
+    sys::lock_workstation()
+}
+
 /// Apps do menu Iniciar.
 pub fn start_menu_apps() -> Result<Vec<StartApp>> {
     sys::start_menu_apps()
