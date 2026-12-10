@@ -189,6 +189,11 @@ pub struct VoiceSettings {
     /// Comando que fala uma frase; `{text}` vira a frase.
     /// Ex.: `["espeak-ng", "-v", "pt-br", "{text}"]`.
     pub tts_command: Option<Vec<String>>,
+    /// Modelo do whisper.cpp que o Ultron baixa sozinho (`tiny`, `base`,
+    /// `small`, `medium`; padrão `base`). `ULTRON_WHISPER_SIZE` substitui.
+    pub model: Option<String>,
+    /// De onde baixar os modelos (padrão: o repositório oficial).
+    pub model_url: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -287,6 +292,12 @@ impl AppConfig {
         }
         if let Some(v) = non_empty("ULTRON_VAULT") {
             self.vault_root = Some(PathBuf::from(v));
+        }
+        if let Some(v) = non_empty("ULTRON_WHISPER_SIZE") {
+            self.voice.model = Some(v.trim().to_owned());
+        }
+        if let Some(v) = non_empty("ULTRON_WHISPER_MODEL_URL") {
+            self.voice.model_url = Some(v.trim().to_owned());
         }
         if let Some(v) = get("ULTRON_HOTKEY") {
             self.hotkey = v.trim().to_owned();

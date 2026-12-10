@@ -80,6 +80,12 @@ pub struct VoiceStatus {
     pub stt: bool,
     pub tts: bool,
     pub detail: String,
+    /// O Ultron consegue baixar a transcrição sozinho (`install_voice`).
+    #[serde(default)]
+    pub can_install: bool,
+    /// Baixando agora.
+    #[serde(default)]
+    pub installing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

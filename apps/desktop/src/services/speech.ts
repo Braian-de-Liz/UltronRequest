@@ -86,3 +86,20 @@ function findBoundary(text: string): number {
   }
   return -1;
 }
+
+/**
+ * Palavra de ativação: se a frase chama o Ultron, devolve o pedido que vem
+ * depois do nome (vazio se só chamou); senão, `null`. O whisper às vezes
+ * escreve o nome de outro jeito ("Ultrom", "Ultrão").
+ */
+export function wakeCommand(text: string): string | null {
+  const plain = text.normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const match = /(^|[^a-z0-9])(ei,?\s+|oi,?\s+|ola,?\s+)?ul\s?tr(on|om|ao|an)(?![a-z0-9])/i.exec(plain);
+  if (!match) return null;
+  // Só vale o nome no começo da frase (ou logo depois de "ei"/"oi"):
+  // "falei com o ultron ontem" não é um chamado.
+  const before = plain.slice(0, match.index + match[1].length).trim();
+  if (before.length > 0) return null;
+  const rest = text.slice(match.index + match[0].length);
+  return rest.replace(/^[\s,.!?:;-]+/, '').trim();
+}

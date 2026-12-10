@@ -22,6 +22,13 @@ import type {
   VoiceState,
 } from '../types/ultron';
 
+/** Download da voz em andamento. */
+export interface VoiceInstall {
+  stage: 'model' | 'program';
+  downloaded: number;
+  total: number | null;
+}
+
 /** O que a interface usa, venha do Core real ou do modo demonstração. */
 export interface UltronStore {
   mode: 'demo' | 'core';
@@ -56,6 +63,12 @@ export interface UltronStore {
   /** Aprovações com prazo em vigor. */
   grants: GrantDto[];
   revokeGrants: () => void;
+  /** Download da voz (primeira vez); `null` fora dele. */
+  voiceInstall: VoiceInstall | null;
+  installVoice: () => void;
+  /** Escuta a palavra "Ultron" com a conversa desligada. */
+  wakeWord: boolean;
+  setWakeWord: (on: boolean) => void;
   /** Gravação e procedimentos salvos; `null` no modo demonstração. */
   procedures: ProceduresDto | null;
   startRecording: () => void;

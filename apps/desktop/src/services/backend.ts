@@ -26,7 +26,14 @@ export interface AppStatusDto {
   providers: ProviderDto[];
   vault: { configured: boolean; available: boolean; notes: number; detail: string };
   mcp: string | null;
-  voice: { stt: boolean; tts: boolean; detail: string };
+  voice: {
+    stt: boolean;
+    tts: boolean;
+    detail: string;
+    /** O Ultron baixa a transcrição sozinho (ausente em Cores antigos). */
+    canInstall?: boolean;
+    installing?: boolean;
+  };
   desktopWindows: boolean;
   desktopInput: boolean;
   /** Programas com CLI do CLI-Anything no PATH (ausente em Cores antigos). */

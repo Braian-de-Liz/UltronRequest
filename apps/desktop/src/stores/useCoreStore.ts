@@ -15,7 +15,7 @@ import type {
   UiEventDto,
 } from '../services/backend';
 import { startRecording, type Recording } from '../services/recorder';
-import { SentenceStream } from '../services/speech';
+import { SentenceStream, wakeCommand } from '../services/speech';
 import type {
   ActiveView,
   AuditEvent,
@@ -30,7 +30,9 @@ import type {
   SessionItem,
   VoiceState,
 } from '../types/ultron';
-import type { UltronStore } from './types';
+import type { UltronStore, VoiceInstall } from './types';
+
+const WAKE_KEY = 'ultron.wakeWord';
 import type { NewMcpServer } from '../components/McpServersPanel';
 import type { NewAgendaItem } from '../components/AgendaPanel';
 
@@ -236,6 +238,20 @@ export function useCoreStore(backend: Backend): UltronStore {
   const recordingRef = useRef(false);
   recordingRef.current = procedures?.recording != null;
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
+  /** Download da voz em andamento (primeira vez). */
+  const [voiceInstall, setVoiceInstall] = useState<VoiceInstall | null>(null);
+  /** Depois de baixar a voz, já começa a conversa que o usuário pediu. */
+  const talkAfterInstall = useRef(false);
+  const startTalkRef = useRef<() => void>(() => {});
+  /** Escuta a palavra "Ultron" com a conversa desligada. */
+  const [wakeWord, setWakeWordState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(WAKE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const wakeRec = useRef<Recording | null>(null);
   const [speakReplies, setSpeakReplies] = useState(true);
   const [conversationMode, setConversationMode] = useState(false);
   const recording = useRef<Recording | null>(null);
@@ -260,6 +276,51 @@ export function useCoreStore(backend: Backend): UltronStore {
   const fail = useCallback((err: unknown) => {
     setNotice(err instanceof Error ? err.message : String(err));
   }, []);
+
+  const refreshStatus = useCallback(async () => {
+    const st = await backend.invoke<AppStatusDto>('status');
+    statusRef.current = st;
+    setStatus(st);
+    return st;
+  }, [backend]);
+
+  /** Baixa a transcrição em segundo plano (só na primeira vez). */
+  const installVoice = useCallback(
+    (thenTalk = false) => {
+      talkAfterInstall.current = thenTalk;
+      setNotice('Baixando a voz (só na primeira vez)… pode continuar usando o Ultron.');
+      setVoiceInstall({ stage: 'model', downloaded: 0, total: null });
+      backend
+        .invoke<AppStatusDto>('install_voice')
+        .then((st) => {
+          statusRef.current = st;
+          setStatus(st);
+        })
+        .catch((err: unknown) => {
+          setVoiceInstall(null);
+          fail(err);
+        });
+    },
+    [backend, fail],
+  );
+
+  /** Sem transcrição: baixa sozinho quando dá; senão explica o que falta. */
+  const voiceMissing = useCallback(
+    (thenTalk: boolean) => {
+      const voice = statusRef.current?.voice;
+      if (voice?.installing) {
+        setNotice('Ainda baixando a voz… já já dá para falar.');
+        talkAfterInstall.current = talkAfterInstall.current || thenTalk;
+        return;
+      }
+      if (voice?.canInstall) {
+        installVoice(thenTalk);
+        return;
+      }
+      setNotice(`Voz indisponível: ${voice?.detail ?? 'sem transcrição configurada'}`);
+    },
+    [installVoice],
+  );
 
   const refreshProcedures = useCallback(async () => {
     const procs = await backend.invoke<ProceduresDto | null>('procedures').catch(() => null);
@@ -485,6 +546,33 @@ export function useCoreStore(backend: Backend): UltronStore {
           void loadSessions().catch(() => {});
           break;
         }
+        case 'voice.install_progress':
+          setVoiceInstall({
+            stage: payload.stage === 'program' ? 'program' : 'model',
+            downloaded: typeof payload.downloaded === 'number' ? payload.downloaded : 0,
+            total: typeof payload.total === 'number' ? payload.total : null,
+          });
+          break;
+        case 'voice.install_done': {
+          setVoiceInstall(null);
+          const ok = payload.ok === true;
+          const detail = typeof payload.detail === 'string' ? payload.detail : '';
+          void refreshStatus()
+            .then(() => {
+              if (!ok) {
+                talkAfterInstall.current = false;
+                setNotice(`Não deu para instalar a voz: ${detail}`);
+                return;
+              }
+              setNotice('Voz pronta: pode falar com o Ultron.');
+              if (talkAfterInstall.current) {
+                talkAfterInstall.current = false;
+                startTalkRef.current();
+              }
+            })
+            .catch(() => {});
+          break;
+        }
         case 'ui.hotkey':
           // O app desktop já encolheu a janela e a trouxe para a frente.
           hotkeyRef.current();
@@ -498,7 +586,16 @@ export function useCoreStore(backend: Backend): UltronStore {
       }
     };
     return backend.listen(onEvent);
-  }, [backend, enqueueSpeech, loadMessages, loadSessions, refreshAgenda, refreshProcedures, settle]);
+  }, [
+    backend,
+    enqueueSpeech,
+    loadMessages,
+    loadSessions,
+    refreshAgenda,
+    refreshProcedures,
+    refreshStatus,
+    settle,
+  ]);
 
   useEffect(() => {
     approvalsRef.current = approvals.length;
@@ -811,13 +908,13 @@ export function useCoreStore(backend: Backend): UltronStore {
   const listen = useCallback(() => {
     if (recording.current) return;
     if (!statusRef.current?.voice.stt) {
-      setNotice(
-        `Voz indisponível: ${statusRef.current?.voice.detail ?? 'sem transcrição configurada'}`,
-      );
       conversationRef.current = false;
       setConversationMode(false);
+      voiceMissing(true);
       return;
     }
+    wakeRec.current?.cancel();
+    wakeRec.current = null;
     let rec: Recording | null = null;
     setVoiceState('listening');
     startRecording({
@@ -844,7 +941,7 @@ export function useCoreStore(backend: Backend): UltronStore {
         setVoiceState('idle');
         fail(`Microfone indisponível: ${err instanceof Error ? err.message : err}`);
       });
-  }, [fail, finishRecording, stopSpeech]);
+  }, [fail, finishRecording, stopSpeech, voiceMissing]);
   listenRef.current = listen;
 
   const toggleConversation = useCallback(() => {
@@ -858,16 +955,94 @@ export function useCoreStore(backend: Backend): UltronStore {
       return;
     }
     if (!statusRef.current?.voice.stt) {
-      setNotice(
-        `Voz indisponível: ${statusRef.current?.voice.detail ?? 'sem transcrição configurada'}`,
-      );
+      voiceMissing(true);
       return;
     }
     conversationRef.current = true;
     setConversationMode(true);
     setNotice(null);
     resumeListening();
-  }, [resumeListening, stopSpeech]);
+  }, [resumeListening, stopSpeech, voiceMissing]);
+  startTalkRef.current = () => {
+    if (!conversationRef.current) toggleConversation();
+  };
+
+  const setWakeWord = useCallback(
+    (on: boolean) => {
+      setWakeWordState(on);
+      try {
+        localStorage.setItem(WAKE_KEY, on ? '1' : '0');
+      } catch {
+        // sem armazenamento: vale só nesta sessão
+      }
+      if (on && !statusRef.current?.voice.stt) voiceMissing(false);
+    },
+    [voiceMissing],
+  );
+
+  // Palavra de ativação: com a conversa desligada, ouve frases curtas e só
+  // reage quando começam com "Ultron". Tudo transcrito no computador; o que
+  // não é chamado é descartado sem ir a lugar nenhum.
+  const wakeActive =
+    wakeWord &&
+    !conversationMode &&
+    !busy &&
+    voiceState === 'idle' &&
+    approvals.length === 0 &&
+    !!status?.voice.stt;
+  useEffect(() => {
+    if (!wakeActive) return;
+    let alive = true;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const loop = () => {
+      if (!alive) return;
+      let rec: Recording | null = null;
+      const heard = async () => {
+        if (!rec || wakeRec.current !== rec || !alive) return;
+        wakeRec.current = null;
+        let command: string | null = null;
+        try {
+          const wavBase64 = await rec.stop();
+          const { text } = await backend.invoke<{ text: string }>('transcribe', { wavBase64 });
+          command = wakeCommand(text);
+        } catch {
+          // ruído, silêncio: volta a esperar
+        }
+        if (!alive) return;
+        if (command === null) {
+          loop();
+          return;
+        }
+        conversationRef.current = true;
+        setConversationMode(true);
+        if (command) {
+          sendRef.current(command);
+        } else {
+          enqueueSpeech(['Sim?']);
+        }
+      };
+      startRecording({ onUtteranceEnd: () => void heard(), silenceMs: 700 })
+        .then((r) => {
+          if (!alive) {
+            r.cancel();
+            return;
+          }
+          rec = r;
+          wakeRec.current = r;
+        })
+        .catch(() => {
+          // microfone ocupado ou negado: tenta de novo depois
+          retry = setTimeout(loop, 10_000);
+        });
+    };
+    loop();
+    return () => {
+      alive = false;
+      if (retry) clearTimeout(retry);
+      wakeRec.current?.cancel();
+      wakeRec.current = null;
+    };
+  }, [wakeActive, backend, enqueueSpeech]);
 
   // Modo flutuante: no app desktop a janela encolhe e fica por cima.
   const setCompanionMode = useCallback(
@@ -924,9 +1099,11 @@ export function useCoreStore(backend: Backend): UltronStore {
     }
     if (voiceState === 'transcribing') return;
     if (!status?.voice.stt) {
-      setNotice(`Voz indisponível: ${status?.voice.detail ?? 'sem transcrição configurada'}`);
+      voiceMissing(false);
       return;
     }
+    wakeRec.current?.cancel();
+    wakeRec.current = null;
     // Falando: o clique interrompe e já passa a ouvir (barge-in).
     stopSpeech();
     startRecording()
@@ -935,7 +1112,7 @@ export function useCoreStore(backend: Backend): UltronStore {
         setVoiceState('recording');
       })
       .catch((err) => fail(`Microfone indisponível: ${err instanceof Error ? err.message : err}`));
-  }, [fail, finishRecording, status, stopSpeech, voiceState]);
+  }, [fail, finishRecording, status, stopSpeech, voiceMissing, voiceState]);
 
   const sessions: SessionItem[] = useMemo(
     () =>
@@ -998,6 +1175,10 @@ export function useCoreStore(backend: Backend): UltronStore {
     refreshTimeline,
     grants,
     revokeGrants,
+    voiceInstall,
+    installVoice: () => installVoice(false),
+    wakeWord,
+    setWakeWord,
     procedures,
     startRecording: startProcedureRecording,
     stopRecording,

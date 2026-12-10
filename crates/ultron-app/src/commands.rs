@@ -37,6 +37,7 @@ pub const COMMANDS: &[&str] = &[
     "audit_log",
     "knowledge_graph",
     "transcribe",
+    "install_voice",
     "speak",
     "stop_speaking",
 ];
@@ -96,6 +97,11 @@ pub async fn invoke(app: &UltronApp, command: &str, args: Value) -> Result<Value
         }
         "grants" => to_value(app.grants()),
         "procedures" => to_value(app.procedures()),
+        "install_voice" => {
+            let model = args.get("model").and_then(Value::as_str);
+            app.install_voice(model).map_err(e)?;
+            to_value(app.status())
+        }
         "start_recording" => to_value(app.start_recording().map_err(e)?),
         "stop_recording" => {
             let name: String = arg(&args, "name")?;

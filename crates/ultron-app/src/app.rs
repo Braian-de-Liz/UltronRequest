@@ -67,6 +67,8 @@ const AGENDA_IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(30
 pub const EVENT_REMINDER: &str = "agenda.reminder";
 pub const EVENT_TASK_STARTED: &str = "agenda.task_started";
 pub const EVENT_TASK_DONE: &str = "agenda.task_done";
+pub const EVENT_VOICE_PROGRESS: &str = "voice.install_progress";
+pub const EVENT_VOICE_DONE: &str = "voice.install_done";
 /// Pasta de memória (dentro dos dados do app) quando não há ULTRON_VAULT.
 pub const DEFAULT_VAULT_DIR: &str = "memoria";
 /// Quanto um comando do Claude Code espera pela decisão humana.
@@ -113,7 +115,9 @@ struct Inner {
     claude_policy: Option<PathBuf>,
     mcp: Option<McpHandle>,
     _approval_server: Option<ApprovalServer>,
-    stt: Option<CommandStt>,
+    /// Transcrição; muda quando o Ultron baixa a voz sozinho.
+    stt: std::sync::RwLock<Option<CommandStt>>,
+    installing_voice: std::sync::atomic::AtomicBool,
     tts: Option<Arc<CommandTts>>,
     cli_tools: Vec<String>,
     /// Políticas dos agentes ACP, para acompanhar a troca de perfil.
@@ -805,20 +809,29 @@ impl UltronApp {
         }
 
         // Voz
-        let stt_command = config.voice.stt_command.clone().or_else(|| {
-            let model = std::env::var("ULTRON_WHISPER_MODEL").ok()?;
-            let bin = which("whisper-cli")?;
-            Some(vec![
-                bin.to_string_lossy().into_owned(),
-                "-m".into(),
-                model,
-                "-l".into(),
-                "pt".into(),
-                "-nt".into(),
-                "-f".into(),
-                "{input}".into(),
-            ])
-        });
+        let stt_command = config
+            .voice
+            .stt_command
+            .clone()
+            .or_else(|| {
+                let model = std::env::var("ULTRON_WHISPER_MODEL").ok()?;
+                let bin = which("whisper-cli")?;
+                Some(vec![
+                    bin.to_string_lossy().into_owned(),
+                    "-m".into(),
+                    model,
+                    "-l".into(),
+                    "pt".into(),
+                    "-nt".into(),
+                    "--prompt".into(),
+                    "Ultron.".into(),
+                    "-f".into(),
+                    "{input}".into(),
+                ])
+            })
+            // O que o próprio Ultron baixou (ou o whisper-cli do sistema com
+            // um modelo já baixado).
+            .or_else(|| crate::voice_setup::ready_command(&data_dir));
         let stt = stt_command.map(|cmd| CommandStt::new(cmd, data_dir.join("voice-tmp")));
         let tts = config
             .voice
@@ -845,7 +858,8 @@ impl UltronApp {
                 claude_policy,
                 mcp,
                 _approval_server: approval_server,
-                stt,
+                stt: std::sync::RwLock::new(stt),
+                installing_voice: std::sync::atomic::AtomicBool::new(false),
                 tts,
                 cli_tools,
                 acp_policies,
@@ -1033,6 +1047,102 @@ impl UltronApp {
             .map_err(AppError::Invalid)
     }
 
+    fn stt(&self) -> Option<CommandStt> {
+        self.inner
+            .stt
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn voice_status(&self) -> VoiceStatus {
+        let i = &self.inner;
+        let stt = self.stt().is_some();
+        let tts = i.tts.is_some();
+        let installing = i.installing_voice.load(std::sync::atomic::Ordering::SeqCst);
+        VoiceStatus {
+            stt,
+            tts,
+            detail: match (stt, tts, installing) {
+                (_, _, true) => String::from("baixando a voz (primeira vez)…"),
+                (true, true, _) => String::from("microfone e fala ativos"),
+                (false, true, _) => String::from(
+                    "fala ativa; para ouvir, o Ultron baixa a transcrição sozinho (Instalar voz)",
+                ),
+                (true, false, _) => String::from("microfone ativo; sem voz de saída no sistema"),
+                (false, false, _) => String::from(
+                    "sem voz: o Ultron baixa a transcrição sozinho (Instalar voz); para falar, instale espeak-ng",
+                ),
+            },
+            can_install: !stt,
+            installing,
+        }
+    }
+
+    /// Baixa a transcrição (modelo e, no Windows, o programa) em segundo
+    /// plano. Andamento em eventos `voice.install_progress`; no fim,
+    /// `voice.install_done` e a transcrição já funciona, sem reabrir.
+    pub fn install_voice(&self, model: Option<&str>) -> Result<(), AppError> {
+        use std::sync::atomic::Ordering;
+        if self.stt().is_some() {
+            return Err(AppError::Invalid(String::from("a voz já está instalada")));
+        }
+        if self.inner.installing_voice.swap(true, Ordering::SeqCst) {
+            return Err(AppError::Invalid(String::from("já estou baixando a voz")));
+        }
+        let model = model
+            .map(str::to_owned)
+            .or_else(|| self.inner.config.voice.model.clone())
+            .unwrap_or_else(|| crate::voice_setup::DEFAULT_MODEL.to_owned());
+        let mut sources = crate::voice_setup::Sources::default();
+        if let Some(url) = &self.inner.config.voice.model_url {
+            sources.model_base_url = url.clone();
+        }
+        let app = self.clone();
+        tokio::spawn(async move {
+            let correlation = Uuid::new_v4();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let reporter = {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    while let Some(p) = rx.recv().await {
+                        let p: crate::voice_setup::Progress = p;
+                        app.inner.core.events().publish(ultron_events::Event::new(
+                            Uuid::new_v4(),
+                            EVENT_VOICE_PROGRESS,
+                            Utc::now(),
+                            correlation,
+                            ultron_events::EventSource::System,
+                            json!({ "stage": p.stage, "downloaded": p.downloaded, "total": p.total }),
+                        ));
+                    }
+                })
+            };
+            let result =
+                crate::voice_setup::install(&app.inner.data_dir, &model, &sources, move |p| {
+                    let _ = tx.send(p);
+                })
+                .await;
+            let _ = reporter.await;
+            let payload = match result {
+                Ok(command) => {
+                    tracing::info!(?command, "voz instalada");
+                    *app.inner.stt.write().unwrap_or_else(|e| e.into_inner()) = Some(
+                        CommandStt::new(command, app.inner.data_dir.join("voice-tmp")),
+                    );
+                    json!({ "ok": true, "detail": "voz pronta" })
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "voz não instalada");
+                    json!({ "ok": false, "detail": err })
+                }
+            };
+            app.inner.installing_voice.store(false, Ordering::SeqCst);
+            app.publish(EVENT_VOICE_DONE, correlation, payload).await;
+        });
+        Ok(())
+    }
+
     pub fn core(&self) -> &UltronCore {
         &self.inner.core
     }
@@ -1048,20 +1158,7 @@ impl UltronApp {
             providers: i.providers.clone(),
             vault: i.vault_status.clone(),
             mcp: i.mcp.as_ref().map(|m| format!("http://{}/mcp", m.addr)),
-            voice: VoiceStatus {
-                stt: i.stt.is_some(),
-                tts: i.tts.is_some(),
-                detail: match (i.stt.is_some(), i.tts.is_some()) {
-                    (true, true) => String::from("microfone e fala ativos"),
-                    (false, true) => String::from(
-                        "fala ativa; para ouvir, instale whisper.cpp e defina ULTRON_WHISPER_MODEL",
-                    ),
-                    (true, false) => String::from("microfone ativo; sem voz de saída no sistema"),
-                    (false, false) => String::from(
-                        "sem voz: instale whisper.cpp (ULTRON_WHISPER_MODEL) e espeak-ng",
-                    ),
-                },
-            },
+            voice: self.voice_status(),
             desktop_windows: NativeOsOperator::can_list_windows(),
             desktop_input: NativeOsOperator::can_drive_input(),
             cli_tools: i.cli_tools.clone(),
@@ -1620,9 +1717,9 @@ impl UltronApp {
 
     /// Transcreve um WAV gravado pelo Push-to-Talk.
     pub async fn transcribe(&self, wav: Vec<u8>) -> Result<String, AppError> {
-        let stt = self.inner.stt.clone().ok_or_else(|| {
+        let stt = self.stt().ok_or_else(|| {
             AppError::Unavailable(String::from(
-                "transcrição desligada: instale whisper.cpp e defina ULTRON_WHISPER_MODEL",
+                "transcrição ainda não instalada: use Instalar voz (o Ultron baixa sozinho)",
             ))
         })?;
         if let Some(tts) = &self.inner.tts {

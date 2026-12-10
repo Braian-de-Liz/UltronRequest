@@ -47,6 +47,12 @@ const VIEWS: Array<{ id: ActiveView; label: string }> = [
   { id: 'monitor', label: 'Auditoria' },
 ];
 
+/** Porcentagem do download da voz, quando o tamanho é conhecido. */
+function installPercent(p: { downloaded: number; total: number | null }): number | null {
+  if (!p.total) return null;
+  return Math.min(100, Math.round((p.downloaded / p.total) * 100));
+}
+
 const PROFILE_LABELS: Record<AutonomyProfile, string> = {
   observer: 'Observer',
   assisted: 'Assisted',
@@ -336,6 +342,35 @@ export function App() {
               onCancel={store.cancelAgendaItem}
             />
           )}
+          {isCore && store.status && !store.status.voice.stt && store.status.voice.canInstall && (
+            <section className="folders" aria-label="Voz">
+              <span className="eyebrow">Voz</span>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={!!store.voiceInstall || store.status.voice.installing}
+                onClick={store.installVoice}
+              >
+                {store.voiceInstall || store.status.voice.installing
+                  ? 'Baixando a voz…'
+                  : 'Instalar voz (≈150 MB)'}
+              </button>
+              <p className="popover-note">
+                O Ultron baixa a transcrição (whisper.cpp) uma vez e ela roda no seu computador: o
+                áudio não sai daqui.
+              </p>
+            </section>
+          )}
+          {isCore && store.status && (store.status.voice.stt || store.status.voice.canInstall) && (
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={store.wakeWord}
+                onChange={(e) => store.setWakeWord(e.target.checked)}
+              />
+              <span>Atender quando eu disser “Ultron”</span>
+            </label>
+          )}
           {isCore && store.status?.voice.tts && (
             <label className="toggle">
               <input
@@ -499,6 +534,31 @@ export function App() {
                   {qp}
                 </button>
               ))}
+            </div>
+          )}
+
+          {store.voiceInstall && (
+            <div
+              className="voice-install"
+              role="progressbar"
+              aria-label="Baixando a voz"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={installPercent(store.voiceInstall) ?? undefined}
+              data-testid="voice-install"
+            >
+              <span>
+                {store.voiceInstall.stage === 'program'
+                  ? 'Baixando o programa de voz'
+                  : 'Baixando o modelo de voz'}
+                {' · '}
+                {installPercent(store.voiceInstall) !== null
+                  ? `${installPercent(store.voiceInstall)}%`
+                  : `${Math.round(store.voiceInstall.downloaded / 1_048_576)} MB`}
+              </span>
+              <span className="voice-install-bar">
+                <span style={{ width: `${installPercent(store.voiceInstall) ?? 5}%` }} />
+              </span>
             </div>
           )}
 

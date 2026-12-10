@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import { SentenceStream, speakable } from './speech';
+import { SentenceStream, speakable, wakeCommand } from './speech';
 
 describe('speakable', () => {
   it('remove marcação e código', () => {
@@ -32,5 +32,21 @@ describe('SentenceStream', () => {
     const s = new SentenceStream();
     expect(s.push('Use isto:\n```\nlinha. outra. ')).toEqual(['Use isto:']);
     expect(s.push('\n```\nFeito agora mesmo. ')).toEqual(['(o código está na tela)', 'Feito agora mesmo.']);
+  });
+});
+
+describe('wakeCommand', () => {
+  it('reconhece o chamado e separa o pedido', () => {
+    expect(wakeCommand('Ultron, abre o bloco de notas.')).toBe('abre o bloco de notas.');
+    expect(wakeCommand('Ei Ultron que horas são?')).toBe('que horas são?');
+    expect(wakeCommand('Ultrom!')).toBe('');
+    expect(wakeCommand('ultrão, toca uma música')).toBe('toca uma música');
+  });
+
+  it('ignora o resto da conversa da sala', () => {
+    expect(wakeCommand('falei com o Ultron ontem')).toBeNull();
+    expect(wakeCommand('outro dia eu fui lá')).toBeNull();
+    expect(wakeCommand('Ultronizar')).toBeNull();
+    expect(wakeCommand('')).toBeNull();
   });
 });

@@ -123,6 +123,9 @@ class FakeBackend implements Backend {
           };
         case 'grants':
           return this.grants;
+        case 'install_voice':
+          this.st = { ...this.st, voice: { ...this.st.voice, installing: true } };
+          return this.st;
         case 'procedures':
           return this.procs;
         case 'start_recording':
@@ -458,6 +461,34 @@ describe('Ultron ligado ao Core', () => {
       expect(
         backend.calls.find((c) => c.command === 'send_message' && c.args.text === 'Repita o procedimento "Fechar caixa".'),
       ).toBeTruthy(),
+    );
+  });
+
+  it('sem transcrição, Conversar baixa a voz sozinho e mostra o andamento', async () => {
+    backend.st = status({
+      voice: { stt: false, tts: false, detail: 'sem voz', canInstall: true, installing: false },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+    await user.click(screen.getByRole('button', { name: 'Conversa contínua' }));
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'install_voice')).toBe(true));
+    expect(screen.getByTestId('notice')).toHaveTextContent('Baixando a voz');
+
+    act(() =>
+      backend.emit({
+        kind: 'voice.install_progress',
+        payload: { stage: 'model', downloaded: 42, total: 100 },
+      }),
+    );
+    expect(await screen.findByTestId('voice-install')).toHaveTextContent('42%');
+
+    backend.st = status({ voice: { stt: true, tts: false, detail: 'ok', canInstall: false } });
+    const before = backend.calls.filter((c) => c.command === 'status').length;
+    act(() => backend.emit({ kind: 'voice.install_done', payload: { ok: true, detail: 'voz pronta' } }));
+    await waitFor(() => expect(screen.queryByTestId('voice-install')).toBeNull());
+    await waitFor(() =>
+      expect(backend.calls.filter((c) => c.command === 'status').length).toBeGreaterThan(before),
     );
   });
 
