@@ -19,16 +19,7 @@ use std::sync::{Arc, Mutex};
 /// Variável com a frase a falar, para comandos que não recebem argumentos.
 pub const TTS_TEXT_ENV: &str = "ULTRON_TTS_TEXT";
 
-/// Sem janela de console piscando a cada frase no Windows.
-fn quiet(command: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-}
+use crate::process::{kill_tree, own_group, quiet};
 
 use ultron_voice::{
     AudioClip, DEFAULT_MAX_AUDIO_SECS, DEFAULT_VAD_THRESHOLD, SttEngine, TtsEngine, TtsPlayer,
@@ -193,7 +184,9 @@ impl CommandTts {
             .unwrap_or_else(|e| e.into_inner())
             .as_mut()
         {
-            let _ = child.kill();
+            // A árvore toda: o script de voz pode ter aberto um `powershell`
+            // ou um player, que continuariam falando.
+            kill_tree(child);
         }
     }
 
@@ -211,11 +204,11 @@ impl TtsEngine for CommandTts {
             .command
             .split_first()
             .ok_or_else(|| VoiceError::VoiceUnavailable(String::from("comando de TTS vazio")))?;
-        let child = quiet(
+        let child = quiet(own_group(
             Command::new(program)
                 .args(args.iter().map(|a| a.replace("{text}", sentence)))
                 .env(TTS_TEXT_ENV, sentence),
-        )
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

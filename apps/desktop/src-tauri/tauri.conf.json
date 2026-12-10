@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "cargo build -p ultron-security --bin ultron-hook && bun run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run build",
+    "beforeBuildCommand": "cargo build --release -p ultron-security --bin ultron-hook && bun run build",
     "frontendDist": "../dist"
   },
   "app": {

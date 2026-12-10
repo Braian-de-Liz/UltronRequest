@@ -93,11 +93,19 @@ fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// No Windows só roda o que tem extensão de executável: o `pip`/`npm` deixam
+/// ao lado scripts sem extensão (para Git Bash) que dariam erro 193.
 #[cfg(not(unix))]
 fn is_executable(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .map(|m| m.is_file())
-        .unwrap_or(false)
+    let runnable = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["exe", "cmd", "bat", "com"]
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(e))
+    });
+    runnable
+        && std::fs::metadata(path)
+            .map(|m| m.is_file())
+            .unwrap_or(false)
 }
 
 /// Confere os argumentos vindos do modelo antes de rodar.
@@ -135,11 +143,7 @@ pub fn run(
         .stderr(Stdio::piped());
     // Grupo de processos próprio: no tempo limite, o programa que o CLI
     // abriu (GIMP, Blender...) morre junto, em vez de ficar órfão.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    crate::process::own_group(crate::process::quiet(&mut command));
     let mut child = command
         .spawn()
         .map_err(|e| format!("não foi possível iniciar {}: {e}", program.display()))?;
@@ -198,16 +202,7 @@ pub fn run(
 }
 
 fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        // `kill -KILL -- -<pgid>`: o grupo inteiro (o pgid é o pid do filho).
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{}", child.id())])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
+    crate::process::kill_tree(child);
     let _ = child.wait();
 }
 

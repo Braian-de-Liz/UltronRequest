@@ -33,14 +33,27 @@ fn main() {
             if config.project_root.is_none() {
                 config.project_root = app.path().home_dir().ok();
             }
-            // Em desenvolvimento o `ultron-hook` fica no target do workspace.
-            if cfg!(debug_assertions) && config.claude.hook_executable.is_none() {
-                let dev_hook = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../../target/debug")
-                    .join(format!("ultron-hook{}", std::env::consts::EXE_SUFFIX));
-                if dev_hook.is_file() {
-                    config.claude.hook_executable = Some(dev_hook);
-                }
+            // O `ultron-hook` fica ao lado do executável do app (cópia
+            // instalada) ou no target do workspace (compilado do repositório,
+            // no mesmo perfil); senão, o app procura no PATH.
+            if config.claude.hook_executable.is_none() {
+                let name = format!("ultron-hook{}", std::env::consts::EXE_SUFFIX);
+                let profile = if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                };
+                let beside_exe = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(|dir| dir.join(&name)));
+                let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../target")
+                    .join(profile)
+                    .join(&name);
+                config.claude.hook_executable = beside_exe
+                    .into_iter()
+                    .chain([workspace])
+                    .find(|path| path.is_file());
             }
             let ultron = tauri::async_runtime::block_on(UltronApp::start(config, &data_dir))?;
             eprintln!("[ultron] dados em {}", data_dir.display());
