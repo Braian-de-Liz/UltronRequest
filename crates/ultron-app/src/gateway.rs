@@ -44,7 +44,9 @@ edição de arquivos, web, skills, outros MCPs) continuam disponíveis como capa
 Ultron: use-as quando forem o melhor caminho, sabendo que cada uso é decidido pelo Ultron. \
 Ações que mexem em algo pedem a aprovação do usuário na tela do Ultron; se ele negar, aceite \
 e siga sem insistir nem contornar por outra ferramenta. Para operar janelas, use list_windows \
-e screenshot para ver o que está aberto antes de clicar ou digitar. Responda em português do \
+e screenshot para ver o que está aberto antes de clicar ou digitar. A memória de longo prazo \
+do usuário é a do Ultron: consulte com vault_search e guarde fatos e preferências duráveis \
+dele com remember (não use a memória própria do agente). Responda em português do \
 Brasil, de forma curta e natural: a resposta pode ser falada em voz alta.";
 
 use crate::approvals::UiApprovalGate;

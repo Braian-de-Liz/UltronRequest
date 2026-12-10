@@ -923,3 +923,68 @@ async fn outdated_hook_turns_claude_code_off_with_a_clear_reason() {
         format!("ultron-hook {}", ultron_security::HOOK_PROTOCOL)
     );
 }
+
+#[tokio::test]
+async fn conversations_and_facts_go_to_memory_without_a_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let (base, bodies) = llm_server(vec![
+        sse_tool(
+            "c1",
+            "remember",
+            json!({ "fact": "prefere café sem açúcar" }),
+        ),
+        sse_text("Anotado."),
+        // Pedido de resumo da conversa, depois da pausa.
+        sse_text(
+            "TÍTULO: Preferência de café\n## Resumo\nO usuário contou como gosta do café.\n\
+             ## Sobre o usuário\n- prefere café sem açúcar\n## Pendências\n- nada\n",
+        ),
+        sse_text("Sem açúcar, como você gosta."),
+    ])
+    .await;
+    let mut config = native_config(&project, base);
+    config.memory_idle_secs = 1;
+    let data = dir.path().join("dados");
+    let app = UltronApp::start(config, data.clone()).await.unwrap();
+    // Sem ULTRON_VAULT, a memória fica numa pasta do próprio Ultron.
+    let status = app.status();
+    assert!(status.vault.available, "{}", status.vault.detail);
+    let memory = data.join("memoria");
+
+    let first = app.create_session("café").await.unwrap();
+    app.send(first.id, NATIVE_ID, "eu tomo café sem açúcar, lembra disso")
+        .await
+        .unwrap();
+    let facts = std::fs::read_to_string(memory.join("Ultron/Memoria/fatos.md")).unwrap();
+    assert!(facts.contains("- prefere café sem açúcar"), "{facts}");
+
+    // Depois da pausa, o resumo da conversa vai para o vault.
+    let conversations = memory.join("Ultron/Conversas");
+    let mut note = None;
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some(entry) = std::fs::read_dir(&conversations)
+            .ok()
+            .and_then(|mut d| d.next())
+        {
+            note = Some(std::fs::read_to_string(entry.unwrap().path()).unwrap());
+            break;
+        }
+    }
+    let note = note.expect("o resumo da conversa não foi gravado");
+    assert!(note.contains("# Preferência de café"), "{note}");
+    assert!(note.contains(&first.id.to_string()));
+    let summary_request = bodies.lock().unwrap()[2].to_string();
+    assert!(summary_request.contains("lembra disso"));
+
+    // Numa conversa nova, o Nativo já sabe do fato e acha o resumo.
+    let second = app.create_session("outra").await.unwrap();
+    app.send(second.id, NATIVE_ID, "como eu tomo meu café?")
+        .await
+        .unwrap();
+    let sent = bodies.lock().unwrap().clone();
+    let system = sent[3]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("prefere café sem açúcar"), "{system}");
+}

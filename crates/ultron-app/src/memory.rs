@@ -79,6 +79,25 @@ pub fn keywords(query: &str) -> Vec<String> {
 #[async_trait]
 impl ContextProvider for VaultContext {
     async fn context_for(&self, _session_id: Uuid, query: &str) -> Option<String> {
+        let facts = {
+            let root = lock(&self.vault).vault_root().to_path_buf();
+            tokio::task::spawn_blocking(move || crate::recall::facts_context(&root))
+                .await
+                .ok()
+                .flatten()
+        };
+        let notes = self.notes_for(query).await;
+        match (facts, notes) {
+            (None, None) => None,
+            (Some(f), None) => Some(f),
+            (None, Some(n)) => Some(n),
+            (Some(f), Some(n)) => Some(format!("{f}\n\n{n}")),
+        }
+    }
+}
+
+impl VaultContext {
+    async fn notes_for(&self, query: &str) -> Option<String> {
         let words = keywords(query);
         if words.is_empty() {
             return None;

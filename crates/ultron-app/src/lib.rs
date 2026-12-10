@@ -17,6 +17,7 @@ pub mod external_mcp;
 pub mod gateway;
 pub mod memory;
 mod process;
+pub mod recall;
 pub mod scope;
 pub mod tools;
 pub mod voice;

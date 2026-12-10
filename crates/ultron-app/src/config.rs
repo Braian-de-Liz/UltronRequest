@@ -35,6 +35,9 @@ pub struct AppConfig {
     /// Atalho global que chama o Ultron de qualquer lugar (app desktop).
     /// Vazio desliga. `ULTRON_HOTKEY` substitui.
     pub hotkey: String,
+    /// Segundos de conversa parada até o Ultron gravar o resumo dela na
+    /// memória. `0` desliga. `ULTRON_MEMORY_IDLE_SECS` substitui.
+    pub memory_idle_secs: u64,
 }
 
 /// Atalho global padrão: Win+Alt+U.
@@ -55,6 +58,7 @@ impl Default for AppConfig {
             voice: VoiceSettings::default(),
             hotkey: String::from(DEFAULT_HOTKEY),
             mcp_servers: Vec::new(),
+            memory_idle_secs: crate::recall::DEFAULT_IDLE.as_secs(),
         }
     }
 }
@@ -263,7 +267,8 @@ impl AppConfig {
     /// `ULTRON_AGY_BIN`, `ULTRON_NATIVE_API`
     /// (`anthropic`|`openai_compatible`), `ULTRON_NATIVE_MODEL`,
     /// `ULTRON_NATIVE_BASE_URL`, `ULTRON_NATIVE_KEY_ENV`, `ULTRON_STT_CMD` e
-    /// `ULTRON_TTS_CMD` (JSON com a lista de argumentos), `ULTRON_HOTKEY`. Sem configuração
+    /// `ULTRON_TTS_CMD` (JSON com a lista de argumentos), `ULTRON_HOTKEY`,
+    /// `ULTRON_MEMORY_IDLE_SECS`. Sem configuração
     /// do Nativo, `ANTHROPIC_API_KEY` presente liga o Nativo com a Anthropic.
     pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>) {
         let non_empty = |key: &str| get(key).filter(|v| !v.trim().is_empty());
@@ -285,6 +290,10 @@ impl AppConfig {
         }
         if let Some(v) = get("ULTRON_HOTKEY") {
             self.hotkey = v.trim().to_owned();
+        }
+        if let Some(secs) = non_empty("ULTRON_MEMORY_IDLE_SECS").and_then(|v| v.trim().parse().ok())
+        {
+            self.memory_idle_secs = secs;
         }
         if let Some(v) = non_empty("ULTRON_CLAUDE_BIN") {
             self.claude.executable = Some(PathBuf::from(v));

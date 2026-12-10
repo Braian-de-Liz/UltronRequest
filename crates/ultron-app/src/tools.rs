@@ -23,6 +23,7 @@ use ultron_security::{RiskLevel, ScopeHandle, ToolRule, normalize_in};
 
 use crate::cli_anything::{self, Harness};
 use crate::external_mcp::ExternalMcps;
+use crate::recall::ConversationMemory;
 
 pub const READ_FILE: &str = "read_file";
 pub const LIST_DIR: &str = "list_dir";
@@ -50,6 +51,7 @@ pub const POWER: &str = "power";
 pub const OPEN_FOLDER: &str = "open_folder";
 pub const TRASH_FILE: &str = "trash_file";
 pub const UNDO_LAST_CHANGE: &str = "undo_last_change";
+pub const REMEMBER: &str = "remember";
 
 /// Quantas alterações de arquivo dá para desfazer.
 const MAX_UNDO: usize = 20;
@@ -119,6 +121,8 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         // Lixeira e desfazer mexem em arquivos: aprovação (como write_file).
         rule(TRASH_FILE, RiskLevel::L2, false),
         rule(UNDO_LAST_CHANGE, RiskLevel::L2, false),
+        // Grava só na pasta do Ultron no vault: auditado, sem aprovação.
+        rule(REMEMBER, RiskLevel::L1, false),
     ]
 }
 
@@ -140,6 +144,8 @@ pub struct AppTools {
     external: Option<Arc<ExternalMcps>>,
     /// Alterações de arquivo feitas pelo Ultron, da mais antiga à mais nova.
     undo: Arc<Mutex<Vec<UndoEntry>>>,
+    /// Memória automática (fatos do usuário e resumos das conversas).
+    memory: Option<Arc<ConversationMemory>>,
 }
 
 /// Como era o arquivo antes de uma escrita do Ultron.
@@ -174,7 +180,14 @@ impl AppTools {
             system: None,
             external: None,
             undo: Arc::new(Mutex::new(Vec::new())),
+            memory: None,
         }
+    }
+
+    /// Liga a ferramenta `remember`.
+    pub fn with_memory(mut self, memory: Arc<ConversationMemory>) -> Self {
+        self.memory = Some(memory);
+        self
     }
 
     /// Ferramentas dos servidores MCP externos.
@@ -869,6 +882,10 @@ impl AppTools {
             CLIPBOARD_READ | CLIPBOARD_WRITE | SET_VOLUME | SET_BRIGHTNESS | LOCK_SCREEN
             | POWER | OPEN_FOLDER | TRASH_FILE => self.system_call(tool, input),
             UNDO_LAST_CHANGE => self.undo_last_change(),
+            REMEMBER => match &self.memory {
+                Some(memory) => memory.remember(str_field(input, "fact")?),
+                None => Err(String::from("memória desligada (nenhum vault)")),
+            },
             other => Err(format!("ferramenta desconhecida: {other}")),
         }
     }
@@ -1013,6 +1030,17 @@ impl AppTools {
             "Desfaz a última alteração de arquivo feita pelo Ultron (write_file): volta o conteúdo anterior, ou apaga se o arquivo não existia. Pode ser chamada de novo para desfazer a anterior. Pede aprovação.",
             json!({ "type": "object", "properties": {} }),
         ));
+        if self.memory.is_some() {
+            defs.push(def(
+                REMEMBER,
+                "Guarda na memória de longo prazo um fato ou preferência durável do usuário (ex.: \"prefere respostas curtas\", \"o projeto principal fica em D:/dev/loja\"). Use quando ele contar algo que vale lembrar em outras conversas ou pedir para lembrar. Uma frase curta por fato; nunca senhas, tokens ou dados de cartão.",
+                json!({
+                    "type": "object",
+                    "properties": { "fact": { "type": "string" } },
+                    "required": ["fact"],
+                }),
+            ));
+        }
         if self.system.is_some() {
             let empty = json!({ "type": "object", "properties": {} });
             let level = json!({ "type": "integer", "minimum": 0, "maximum": 100 });

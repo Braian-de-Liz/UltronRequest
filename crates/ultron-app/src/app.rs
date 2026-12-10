@@ -17,7 +17,7 @@ use ultron_desktop::{NativeOsOperator, NativeSystemControl};
 use ultron_events::{Subscriber, types};
 use ultron_providers::{
     AcpConfig, AcpMcpServer, AcpProvider, AcpStdioServer, CLAUDE_CODE_ID, ClaudeCodeConfig,
-    ClaudeCodeProvider, HttpLlmConfig, HttpLlmProvider,
+    ClaudeCodeProvider, HttpLlmConfig, HttpLlmProvider, LlmProvider,
 };
 use ultron_security::{
     AutonomyProfile, JsonlAudit, PolicyConfig, PolicyEngine, RiskLevel, ScopeHandle, ToolRule,
@@ -39,6 +39,7 @@ use crate::memory::{
     McpHandle, SharedVault, VaultContext, open_vault, start_mcp, write_claude_mcp_config,
     write_private,
 };
+use crate::recall::{ConversationMemory, Summarizer, Utterance};
 use crate::tools::AppTools;
 use crate::voice::{CommandStt, CommandTts, decode_wav, detect_tts, speak_blocking};
 
@@ -51,9 +52,13 @@ Responda em português do Brasil, de forma direta e sem enrolação. \
 Use as ferramentas para olhar o projeto e a memória em vez de supor. \
 Nunca diga que fez algo que não fez: se uma ferramenta falhou ou foi negada, diga isso. \
 Escrever arquivos e abrir programas passam pela aprovação do usuário; \
-se ele negar, explique o que faria e não tente contornar.";
+se ele negar, explique o que faria e não tente contornar. \
+Quando o usuário contar algo durável sobre ele (preferências, nomes, onde ficam as coisas) \
+ou pedir para lembrar, guarde com a ferramenta remember.";
 
 const POLICY_AUDIT_FILE: &str = "policy-audit.jsonl";
+/// Pasta de memória (dentro dos dados do app) quando não há ULTRON_VAULT.
+pub const DEFAULT_VAULT_DIR: &str = "memoria";
 /// Quanto um comando do Claude Code espera pela decisão humana.
 const APPROVAL_WAIT_SECS: u64 = 300;
 
@@ -113,6 +118,8 @@ struct Inner {
     external: Arc<ExternalMcps>,
     /// Servidores MCP dos agentes ACP (vivos enquanto o app vive).
     _agent_mcps: Vec<McpHandle>,
+    /// Resumo automático das conversas no vault.
+    conversation_memory: Option<Arc<ConversationMemory>>,
 }
 
 impl std::fmt::Debug for UltronApp {
@@ -272,45 +279,56 @@ impl UltronApp {
         let approvals = Arc::new(UiApprovalGate::new());
         let mut providers = Vec::new();
 
-        // Memória
-        let (vault, vault_status) = match &config.vault_root {
-            None => (
-                None,
-                VaultStatus {
-                    configured: false,
-                    available: false,
-                    notes: 0,
-                    detail: String::from("nenhum vault configurado (ULTRON_VAULT)"),
-                },
-            ),
-            Some(vault_root) => {
-                let index = data_dir.join("vault-index.db");
-                let vault_root = vault_root.clone();
-                match tokio::task::spawn_blocking(move || open_vault(&vault_root, &index))
-                    .await
-                    .unwrap_or_else(|e| Err(e.to_string()))
-                {
-                    Ok((vault, notes)) => (
-                        Some(vault),
-                        VaultStatus {
-                            configured: true,
-                            available: true,
-                            notes,
-                            detail: format!("{notes} notas indexadas"),
+        // Memória: o vault do usuário (ULTRON_VAULT) ou, sem ele, uma pasta
+        // própria do Ultron, para a memória funcionar desde o primeiro uso.
+        let own_vault = config.vault_root.is_none();
+        let vault_root = config
+            .vault_root
+            .clone()
+            .unwrap_or_else(|| data_dir.join(DEFAULT_VAULT_DIR));
+        if own_vault && let Err(err) = std::fs::create_dir_all(&vault_root) {
+            tracing::warn!(error = %err, "não deu para criar a pasta de memória");
+        }
+        let (vault, vault_status) = {
+            let index = data_dir.join("vault-index.db");
+            let opened_root = vault_root.clone();
+            match tokio::task::spawn_blocking(move || open_vault(&opened_root, &index))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            {
+                Ok((vault, notes)) => (
+                    Some(vault),
+                    VaultStatus {
+                        configured: true,
+                        available: true,
+                        notes,
+                        detail: if own_vault {
+                            format!(
+                                "memória própria do Ultron em {} ({notes} notas)",
+                                vault_root.display()
+                            )
+                        } else {
+                            format!("{notes} notas indexadas")
                         },
-                    ),
-                    Err(err) => (
-                        None,
-                        VaultStatus {
-                            configured: true,
-                            available: false,
-                            notes: 0,
-                            detail: err,
-                        },
-                    ),
-                }
+                    },
+                ),
+                Err(err) => (
+                    None,
+                    VaultStatus {
+                        configured: true,
+                        available: false,
+                        notes: 0,
+                        detail: err,
+                    },
+                ),
             }
         };
+        let conversation_memory = vault.as_ref().map(|vault| {
+            Arc::new(ConversationMemory::new(
+                vault.clone(),
+                ConversationMemory::idle_from_secs(config.memory_idle_secs),
+            ))
+        });
 
         // Ferramentas do Ultron: arquivos, memória, operador do sistema
         // (janelas, teclado, tela) e CLIs do CLI-Anything. As mesmas para o
@@ -335,6 +353,9 @@ impl UltronApp {
             .with_cli_harnesses(cli_harnesses);
         if let Some(vault) = &vault {
             app_tools = app_tools.with_vault(vault.clone(), None);
+        }
+        if let Some(memory) = &conversation_memory {
+            app_tools = app_tools.with_memory(memory.clone());
         }
         // MCPs externos do usuário, conectados uma vez para todos os cérebros.
         let external = Arc::new(ExternalMcps::connect(&config.mcp_servers, &root).await);
@@ -683,6 +704,13 @@ impl UltronApp {
             {
                 Err(err) => err,
                 Ok(llm) => {
+                    let llm: Arc<dyn LlmProvider> = Arc::new(llm);
+                    if let Some(memory) = &conversation_memory {
+                        memory.set_summarizer(Summarizer {
+                            llm: llm.clone(),
+                            model: settings.model.clone(),
+                        });
+                    }
                     let tools = app_tools.clone();
                     let audit = JsonlAudit::open(&data_dir.join(POLICY_AUDIT_FILE))?;
                     let policy = PolicyEngine::new(
@@ -699,7 +727,7 @@ impl UltronApp {
                     native_config.scope = Some(scope.clone());
                     let mut engine = NativeEngine::new(
                         core.clone(),
-                        Arc::new(llm),
+                        llm,
                         Arc::new(tools),
                         policy,
                         native_config,
@@ -791,6 +819,7 @@ impl UltronApp {
                 tool_rules,
                 external,
                 _agent_mcps: agent_mcps,
+                conversation_memory,
             }),
         })
     }
@@ -1066,9 +1095,9 @@ impl UltronApp {
             self.lock_cancels().insert(session_id, tx);
             let result = engine.send_cancellable(session_id, text, rx).await;
             self.lock_cancels().remove(&session_id);
-            return Ok(TurnDto {
-                reply: result?.reply,
-            });
+            let reply = result?.reply;
+            self.schedule_summary(session_id, provider_id);
+            return Ok(TurnDto { reply });
         }
         // As ferramentas do Ultron chamadas pelo agente neste turno contam
         // nesta conversa (aprovação, auditoria).
@@ -1079,9 +1108,47 @@ impl UltronApp {
             .chat()
             .send(session_id, provider_id, text)
             .await?;
+        self.schedule_summary(session_id, provider_id);
         Ok(TurnDto {
             reply: outcome.reply,
         })
+    }
+
+    /// Agenda o resumo da conversa para quando ela ficar parada.
+    fn schedule_summary(&self, session_id: Uuid, provider_id: &str) {
+        let Some(memory) = self.inner.conversation_memory.clone() else {
+            return;
+        };
+        let Some(idle) = memory.idle() else {
+            return;
+        };
+        let generation = memory.touch(session_id);
+        let app = self.clone();
+        let origin = format!("conversa com {provider_id}");
+        tokio::spawn(async move {
+            tokio::time::sleep(idle).await;
+            if !memory.is_current(session_id, generation) {
+                return;
+            }
+            let utterances: Vec<Utterance> = match app.messages(session_id).await {
+                Ok(messages) => messages
+                    .into_iter()
+                    .map(|m| Utterance {
+                        role: m.role,
+                        text: m.text,
+                    })
+                    .collect(),
+                Err(err) => {
+                    tracing::warn!(error = %err, "memória: não deu para ler a conversa");
+                    return;
+                }
+            };
+            match memory.summarize(session_id, &origin, &utterances).await {
+                Ok(Some(note)) => tracing::info!(%note, "memória: conversa resumida"),
+                Ok(None) => {}
+                Err(err) => tracing::warn!(error = %err, "memória: falha ao gravar o resumo"),
+            }
+        });
     }
 
     pub async fn cancel(&self, session_id: Uuid, provider_id: &str) -> Result<(), AppError> {
