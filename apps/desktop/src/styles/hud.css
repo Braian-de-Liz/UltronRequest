@@ -1690,3 +1690,9 @@ button {
   .timeline-item { grid-template-columns: 44px 1fr; }
   .timeline-kind, .timeline-provider { display: none; }
 }
+
+.recording-badge {
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 600;
+}

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgendaItemDto,
   GrantDto,
+  ProceduresDto,
   TimelineDto,
   ApprovalDto,
   AppStatusDto,
@@ -231,6 +232,9 @@ export function useCoreStore(backend: Backend): UltronStore {
   const [timeline, setTimeline] = useState<TimelineDto | null>(null);
   const [timelineDaysAgo, setTimelineDaysAgo] = useState(0);
   const [grants, setGrants] = useState<GrantDto[]>([]);
+  const [procedures, setProcedures] = useState<ProceduresDto | null>(null);
+  const recordingRef = useRef(false);
+  recordingRef.current = procedures?.recording != null;
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [speakReplies, setSpeakReplies] = useState(true);
   const [conversationMode, setConversationMode] = useState(false);
@@ -256,6 +260,11 @@ export function useCoreStore(backend: Backend): UltronStore {
   const fail = useCallback((err: unknown) => {
     setNotice(err instanceof Error ? err.message : String(err));
   }, []);
+
+  const refreshProcedures = useCallback(async () => {
+    const procs = await backend.invoke<ProceduresDto | null>('procedures').catch(() => null);
+    if (procs) setProcedures(procs);
+  }, [backend]);
 
   const refreshAgenda = useCallback(async () => {
     const items = await backend.invoke<AgendaItemDto[] | null>('agenda').catch(() => null);
@@ -404,6 +413,8 @@ export function useCoreStore(backend: Backend): UltronStore {
       if (alive) setApprovals(pending.map(toApproval));
       const items = await backend.invoke<AgendaItemDto[] | null>('agenda').catch(() => null);
       if (alive) setAgenda(items ?? []);
+      const procs = await backend.invoke<ProceduresDto | null>('procedures').catch(() => null);
+      if (alive && procs) setProcedures(procs);
     })().catch(fail);
     return () => {
       alive = false;
@@ -430,6 +441,7 @@ export function useCoreStore(backend: Backend): UltronStore {
           break;
         case 'agent.tool_completed':
           if (sid === activeRef.current) setToolRunning(false);
+          if (recordingRef.current) void refreshProcedures();
           break;
         case 'approval.requested': {
           const approval = approvalFromEvent(payload);
@@ -486,7 +498,7 @@ export function useCoreStore(backend: Backend): UltronStore {
       }
     };
     return backend.listen(onEvent);
-  }, [backend, enqueueSpeech, loadMessages, loadSessions, refreshAgenda, settle]);
+  }, [backend, enqueueSpeech, loadMessages, loadSessions, refreshAgenda, refreshProcedures, settle]);
 
   useEffect(() => {
     approvalsRef.current = approvals.length;
@@ -729,6 +741,43 @@ export function useCoreStore(backend: Backend): UltronStore {
     [backend, fail],
   );
 
+  const procedureCommand = useCallback(
+    (command: string, args: Record<string, unknown> = {}) =>
+      backend
+        .invoke<ProceduresDto>(command, args)
+        .then((procs) => {
+          setProcedures(procs);
+          return true;
+        })
+        .catch((err: unknown) => {
+          fail(err);
+          return false;
+        }),
+    [backend, fail],
+  );
+  const startProcedureRecording = useCallback(() => {
+    void procedureCommand('start_recording');
+  }, [procedureCommand]);
+  const stopRecording = useCallback(
+    (name: string) => procedureCommand('stop_recording', { name }),
+    [procedureCommand],
+  );
+  const discardRecording = useCallback(() => {
+    void procedureCommand('discard_recording');
+  }, [procedureCommand]);
+  const deleteProcedure = useCallback(
+    (slug: string) => {
+      void procedureCommand('delete_procedure', { slug });
+    },
+    [procedureCommand],
+  );
+  const repeatProcedure = useCallback(
+    (title: string) => {
+      sendMessage(`Repita o procedimento "${title}".`);
+    },
+    [sendMessage],
+  );
+
   const sendRef = useRef(sendMessage);
   sendRef.current = sendMessage;
 
@@ -949,6 +998,12 @@ export function useCoreStore(backend: Backend): UltronStore {
     refreshTimeline,
     grants,
     revokeGrants,
+    procedures,
+    startRecording: startProcedureRecording,
+    stopRecording,
+    discardRecording,
+    deleteProcedure,
+    repeatProcedure,
     graph,
     refreshAudit,
     refreshGraph,

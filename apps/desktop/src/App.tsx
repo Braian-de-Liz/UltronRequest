@@ -18,6 +18,7 @@ import { AgentMonitorPanel } from './components/AgentMonitorPanel';
 import { ApprovalModal } from './components/ApprovalModal';
 import { FoldersPanel } from './components/FoldersPanel';
 import { AgendaPanel } from './components/AgendaPanel';
+import { ProceduresPanel } from './components/ProceduresPanel';
 import { TimelinePanel } from './components/TimelinePanel';
 import { McpServersPanel } from './components/McpServersPanel';
 import { KnowledgeGraph3D } from './components/KnowledgeGraph3D';
@@ -313,6 +314,19 @@ export function App() {
               servers={store.status.mcpServers ?? []}
               onAdd={store.addMcpServer}
               onRemove={store.removeMcpServer}
+            />
+          )}
+          {isCore && store.procedures && (
+            <ProceduresPanel
+              procedures={store.procedures}
+              onStart={store.startRecording}
+              onStop={store.stopRecording}
+              onDiscard={store.discardRecording}
+              onRepeat={(title) => {
+                store.repeatProcedure(title);
+                setMenu(null);
+              }}
+              onDelete={store.deleteProcedure}
             />
           )}
           {isCore && store.status && (

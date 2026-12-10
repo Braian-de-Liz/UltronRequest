@@ -1183,3 +1183,77 @@ async fn timed_approval_covers_repeats_but_never_external_effects_and_shows_in_t
         .unwrap();
     assert!(app.grants().is_empty());
 }
+
+#[tokio::test]
+async fn records_what_the_ultron_does_and_hands_the_steps_back_to_repeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let (base, bodies) = llm_server(vec![
+        sse_tool("c1", "list_dir", json!({})),
+        sse_tool(
+            "c2",
+            "write_file",
+            json!({ "path": "relatorio.txt", "content": "ok" }),
+        ),
+        sse_text("Relatório criado."),
+        sse_tool("c3", "run_procedure", json!({ "name": "criar relatório" })),
+        sse_text("Vou repetir."),
+    ])
+    .await;
+    let mut config = native_config(&project, base);
+    config.memory_idle_secs = 0;
+    let data = dir.path().join("dados");
+    let app = UltronApp::start(config, data.clone()).await.unwrap();
+    let mut events = app.subscribe();
+    let ui = app.clone();
+    tokio::spawn(async move {
+        while let Ok(event) = events.recv().await {
+            if event.event_type == types::APPROVAL_REQUESTED {
+                for p in ui.pending_approvals() {
+                    ui.resolve_approval(p.id, true);
+                }
+            }
+        }
+    });
+    let session = app.create_session("gravação").await.unwrap();
+
+    let state = ultron_app::commands::invoke(&app, "start_recording", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(state["recording"], 0);
+    app.send(session.id, NATIVE_ID, "crie o relatório")
+        .await
+        .unwrap();
+    // Só a ação entra; olhar a pasta não.
+    assert_eq!(app.procedures().recording, Some(1));
+    let state =
+        ultron_app::commands::invoke(&app, "stop_recording", json!({ "name": "Criar relatório" }))
+            .await
+            .unwrap();
+    assert_eq!(state["recording"], Value::Null);
+    assert_eq!(state["saved"][0]["steps"], 1);
+    let note =
+        std::fs::read_to_string(data.join("memoria/Ultron/Procedimentos/criar-relatorio.md"))
+            .unwrap();
+    assert!(note.contains("write_file"), "{note}");
+
+    app.send(
+        session.id,
+        NATIVE_ID,
+        "repita o procedimento criar relatório",
+    )
+    .await
+    .unwrap();
+    let sent = bodies.lock().unwrap().clone();
+    let last = sent[4]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["role"], "tool");
+    let steps = last["content"].as_str().unwrap();
+    assert!(steps.contains("1. write_file"), "{steps}");
+    assert!(steps.contains("relatorio.txt"));
+}

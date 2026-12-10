@@ -41,6 +41,7 @@ use crate::memory::{
     McpHandle, SharedVault, VaultContext, open_vault, start_mcp, write_claude_mcp_config,
     write_private,
 };
+use crate::procedures::{Procedures, ProceduresDto};
 use crate::recall::{ConversationMemory, Summarizer, Utterance};
 use crate::timeline::{EVENT_MEMORY_SAVED, TimelineDto};
 use crate::tools::AppTools;
@@ -131,6 +132,8 @@ struct Inner {
     conversation_memory: Option<Arc<ConversationMemory>>,
     /// Lembretes e tarefas agendadas.
     agenda: Arc<Agenda>,
+    /// Gravação e procedimentos salvos.
+    procedures: Arc<Procedures>,
 }
 
 impl std::fmt::Debug for UltronApp {
@@ -381,6 +384,11 @@ impl UltronApp {
         }
         let agenda = Arc::new(Agenda::load(&data_dir.join(AGENDA_FILE)));
         app_tools = app_tools.with_agenda(agenda.clone());
+        let procedures = Arc::new(Procedures::new(
+            data_dir.join(crate::procedures::PROCEDURES_DIR),
+            vault.clone(),
+        ));
+        app_tools = app_tools.with_procedures(procedures.clone());
         // MCPs externos do usuário, conectados uma vez para todos os cérebros.
         let external = Arc::new(ExternalMcps::connect(&config.mcp_servers, &root).await);
         for status in external.status() {
@@ -848,6 +856,7 @@ impl UltronApp {
                 _agent_mcps: agent_mcps,
                 conversation_memory,
                 agenda,
+                procedures,
             }),
         };
         app.start_agenda();
@@ -1425,6 +1434,37 @@ impl UltronApp {
                     .to_string(),
             })
             .collect()
+    }
+
+    pub fn procedures(&self) -> ProceduresDto {
+        self.inner.procedures.dto()
+    }
+
+    /// Gravação pela interface: começa, para e salva, ou descarta.
+    pub fn start_recording(&self) -> Result<ProceduresDto, AppError> {
+        self.inner.procedures.start().map_err(AppError::Invalid)?;
+        Ok(self.procedures())
+    }
+
+    pub fn stop_recording(&self, name: &str) -> Result<ProceduresDto, AppError> {
+        self.inner
+            .procedures
+            .stop(name)
+            .map_err(AppError::Invalid)?;
+        Ok(self.procedures())
+    }
+
+    pub fn discard_recording(&self) -> ProceduresDto {
+        self.inner.procedures.discard();
+        self.procedures()
+    }
+
+    pub fn delete_procedure(&self, slug: &str) -> Result<ProceduresDto, AppError> {
+        self.inner
+            .procedures
+            .delete(slug)
+            .map_err(AppError::Invalid)?;
+        Ok(self.procedures())
     }
 
     pub fn revoke_grants(&self) {

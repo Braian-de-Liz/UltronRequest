@@ -24,6 +24,7 @@ use ultron_security::{RiskLevel, ScopeHandle, ToolRule, normalize_in};
 use crate::agenda::{Agenda, AgendaKind, Repeat, now_line, parse_when};
 use crate::cli_anything::{self, Harness};
 use crate::external_mcp::ExternalMcps;
+use crate::procedures::Procedures;
 use crate::recall::ConversationMemory;
 
 pub const READ_FILE: &str = "read_file";
@@ -57,6 +58,10 @@ pub const SCHEDULE_REMINDER: &str = "schedule_reminder";
 pub const SCHEDULE_TASK: &str = "schedule_task";
 pub const LIST_SCHEDULE: &str = "list_schedule";
 pub const CANCEL_SCHEDULE: &str = "cancel_schedule";
+pub const START_RECORDING: &str = "start_recording";
+pub const STOP_RECORDING: &str = "stop_recording";
+pub const LIST_PROCEDURES: &str = "list_procedures";
+pub const RUN_PROCEDURE: &str = "run_procedure";
 
 /// Quantas alterações de arquivo dá para desfazer.
 const MAX_UNDO: usize = 20;
@@ -135,6 +140,12 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         rule(SCHEDULE_REMINDER, RiskLevel::L1, false),
         rule(SCHEDULE_TASK, RiskLevel::L2, false),
         rule(CANCEL_SCHEDULE, RiskLevel::L1, false),
+        // Procedimentos: gravar e listar não mexem em nada; repetir só
+        // devolve os passos, e cada passo passa pela política de novo.
+        rule(START_RECORDING, RiskLevel::L1, false),
+        rule(STOP_RECORDING, RiskLevel::L1, false),
+        rule(LIST_PROCEDURES, RiskLevel::L0, false),
+        rule(RUN_PROCEDURE, RiskLevel::L1, false),
     ]
 }
 
@@ -160,6 +171,8 @@ pub struct AppTools {
     memory: Option<Arc<ConversationMemory>>,
     /// Lembretes e tarefas agendadas.
     agenda: Option<Arc<Agenda>>,
+    /// Gravação e procedimentos salvos.
+    procedures: Option<Arc<Procedures>>,
 }
 
 /// Como era o arquivo antes de uma escrita do Ultron.
@@ -196,6 +209,51 @@ impl AppTools {
             undo: Arc::new(Mutex::new(Vec::new())),
             memory: None,
             agenda: None,
+            procedures: None,
+        }
+    }
+
+    /// Liga a gravação de procedimentos.
+    pub fn with_procedures(mut self, procedures: Arc<Procedures>) -> Self {
+        self.procedures = Some(procedures);
+        self
+    }
+
+    /// Ação que deu certo: entra na gravação, se houver uma.
+    fn observe(&self, tool: &str, input: &Value, result: &Result<String, String>) {
+        if let (Some(procedures), Ok(output)) = (&self.procedures, result) {
+            procedures.record(tool, input, output);
+        }
+    }
+
+    fn procedure_call(&self, tool: &str, input: &Value) -> Result<String, String> {
+        let procedures = self
+            .procedures
+            .as_ref()
+            .ok_or_else(|| String::from("procedimentos desligados"))?;
+        match tool {
+            START_RECORDING => procedures.start(),
+            STOP_RECORDING => procedures.stop(str_field(input, "name")?).map(|s| {
+                format!(
+                    "procedimento \"{}\" salvo com {} passos; para repetir: run_procedure",
+                    s.title, s.steps
+                )
+            }),
+            LIST_PROCEDURES => {
+                let saved = procedures.list();
+                let mut out = match procedures.recording() {
+                    Some(n) => format!("Gravando agora ({n} passos)."),
+                    None => String::from("Sem gravação em andamento."),
+                };
+                if saved.is_empty() {
+                    out.push_str("\nNenhum procedimento salvo.");
+                }
+                for s in saved {
+                    out.push_str(&format!("\n- {} ({} passos)", s.title, s.steps));
+                }
+                Ok(out)
+            }
+            _ => procedures.replay_instructions(str_field(input, "name")?),
         }
     }
 
@@ -267,10 +325,12 @@ impl AppTools {
     }
 
     pub async fn call_external(&self, tool: &str, input: Value) -> Result<String, String> {
-        match &self.external {
-            Some(external) => external.call(tool, input).await,
+        let result = match &self.external {
+            Some(external) => external.call(tool, input.clone()).await,
             None => Err(format!("ferramenta desconhecida: {tool}")),
-        }
+        };
+        self.observe(tool, &input, &result);
+        result
     }
 
     /// Controles do sistema (área de transferência, volume, energia...).
@@ -926,7 +986,16 @@ impl ToolRuntime for AppTools {
 
 impl AppTools {
     pub(crate) fn call_text(&self, tool: &str, input: &Value) -> Result<String, String> {
+        let result = self.dispatch(tool, input);
+        self.observe(tool, input, &result);
+        result
+    }
+
+    fn dispatch(&self, tool: &str, input: &Value) -> Result<String, String> {
         match tool {
+            START_RECORDING | STOP_RECORDING | LIST_PROCEDURES | RUN_PROCEDURE => {
+                self.procedure_call(tool, input)
+            }
             READ_FILE => self.read_file(input),
             LIST_DIR => self.list_dir(input),
             SEARCH_FILES => self.search_files(input),
@@ -1099,6 +1168,33 @@ impl AppTools {
                     "properties": { "fact": { "type": "string" } },
                     "required": ["fact"],
                 }),
+            ));
+        }
+        if self.procedures.is_some() {
+            let name = json!({
+                "type": "object",
+                "properties": { "name": { "type": "string" } },
+                "required": ["name"],
+            });
+            defs.push(def(
+                START_RECORDING,
+                "Começa a gravar um procedimento: cada ação que você fizer depois disso (abrir programa, clicar, digitar, escrever arquivo...) vira um passo. Use quando o usuário pedir para aprender ou gravar como se faz algo.",
+                json!({ "type": "object", "properties": {} }),
+            ));
+            defs.push(def(
+                STOP_RECORDING,
+                "Para a gravação e salva o procedimento com um nome curto, para repetir depois.",
+                name.clone(),
+            ));
+            defs.push(def(
+                LIST_PROCEDURES,
+                "Lista os procedimentos gravados e diz se há gravação em andamento.",
+                json!({ "type": "object", "properties": {} }),
+            ));
+            defs.push(def(
+                RUN_PROCEDURE,
+                "Repete um procedimento gravado: devolve os passos para você executar em ordem com as ferramentas de sempre (cada um passa pela política e pelas aprovações).",
+                name,
             ));
         }
         if self.agenda.is_some() {

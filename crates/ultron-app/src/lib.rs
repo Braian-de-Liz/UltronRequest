@@ -17,6 +17,7 @@ pub mod dto;
 pub mod external_mcp;
 pub mod gateway;
 pub mod memory;
+pub mod procedures;
 mod process;
 pub mod recall;
 pub mod scope;

@@ -60,6 +60,12 @@ export interface TimelineDto {
   entries: TimelineEntryDto[];
 }
 
+export interface ProceduresDto {
+  /** Passos gravados até agora; `null` sem gravação. */
+  recording: number | null;
+  saved: Array<{ slug: string; title: string; steps: number; createdAt: string }>;
+}
+
 export interface AgendaItemDto {
   id: string;
   shortId: string;

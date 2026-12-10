@@ -49,6 +49,7 @@ class FakeBackend implements Backend {
   st = status();
   agenda: Array<Record<string, unknown>> = [];
   grants: Array<Record<string, unknown>> = [];
+  procs: { recording: number | null; saved: Array<Record<string, unknown>> } = { recording: null, saved: [] };
 
   async invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
     this.calls.push({ command, args });
@@ -122,6 +123,17 @@ class FakeBackend implements Backend {
           };
         case 'grants':
           return this.grants;
+        case 'procedures':
+          return this.procs;
+        case 'start_recording':
+          this.procs = { ...this.procs, recording: 2 };
+          return this.procs;
+        case 'stop_recording':
+          this.procs = {
+            recording: null,
+            saved: [{ slug: 'fechar-caixa', title: String(args.name), steps: 2, createdAt: '' }],
+          };
+          return this.procs;
         case 'revoke_grants':
           this.grants = [];
           return [];
@@ -428,6 +440,25 @@ describe('Ultron ligado ao Core', () => {
     await waitFor(() => expect(screen.getByTestId('grants')).toHaveTextContent('write_file até 10:30'));
     await user.click(screen.getByRole('button', { name: 'Revogar' }));
     await waitFor(() => expect(screen.queryByTestId('grants')).toBeNull());
+  });
+
+  it('grava um procedimento e manda repetir pela conversa', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'procedures')).toBe(true));
+    await user.click(screen.getByRole('button', { name: 'Configurações' }));
+    await user.click(screen.getByRole('button', { name: /Gravar procedimento/ }));
+    expect(await screen.findByTestId('recording')).toHaveTextContent('Gravando · 2 passos');
+    await user.type(screen.getByRole('textbox', { name: 'Nome do procedimento' }), 'Fechar caixa');
+    await user.click(screen.getByRole('button', { name: 'Parar e salvar' }));
+    await waitFor(() => expect(screen.getByTestId('procedures-panel')).toHaveTextContent('Fechar caixa · 2 passos'));
+
+    await user.click(screen.getByRole('button', { name: 'Repetir Fechar caixa' }));
+    await waitFor(() =>
+      expect(
+        backend.calls.find((c) => c.command === 'send_message' && c.args.text === 'Repita o procedimento "Fechar caixa".'),
+      ).toBeTruthy(),
+    );
   });
 
   it('mostra auditoria real e o estado vazio do grafo sem vault', async () => {

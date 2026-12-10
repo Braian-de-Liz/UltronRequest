@@ -1,6 +1,12 @@
 import type { NewAgendaItem } from '../components/AgendaPanel';
 import type { NewMcpServer } from '../components/McpServersPanel';
-import type { AgendaItemDto, AppStatusDto, GrantDto, TimelineDto } from '../services/backend';
+import type {
+  AgendaItemDto,
+  AppStatusDto,
+  GrantDto,
+  ProceduresDto,
+  TimelineDto,
+} from '../services/backend';
 import type {
   ActiveView,
   AuditEvent,
@@ -50,6 +56,13 @@ export interface UltronStore {
   /** Aprovações com prazo em vigor. */
   grants: GrantDto[];
   revokeGrants: () => void;
+  /** Gravação e procedimentos salvos; `null` no modo demonstração. */
+  procedures: ProceduresDto | null;
+  startRecording: () => void;
+  stopRecording: (name: string) => Promise<boolean>;
+  discardRecording: () => void;
+  deleteProcedure: (slug: string) => void;
+  repeatProcedure: (title: string) => void;
 
   providers: ProviderInfo[];
   coreState: CoreState;

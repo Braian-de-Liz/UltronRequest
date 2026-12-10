@@ -27,6 +27,11 @@ pub const COMMANDS: &[&str] = &[
     "grants",
     "revoke_grants",
     "timeline",
+    "procedures",
+    "start_recording",
+    "stop_recording",
+    "discard_recording",
+    "delete_procedure",
     "add_agenda_item",
     "cancel_agenda_item",
     "audit_log",
@@ -90,6 +95,17 @@ pub async fn invoke(app: &UltronApp, command: &str, args: Value) -> Result<Value
             ))
         }
         "grants" => to_value(app.grants()),
+        "procedures" => to_value(app.procedures()),
+        "start_recording" => to_value(app.start_recording().map_err(e)?),
+        "stop_recording" => {
+            let name: String = arg(&args, "name")?;
+            to_value(app.stop_recording(&name).map_err(e)?)
+        }
+        "discard_recording" => to_value(app.discard_recording()),
+        "delete_procedure" => {
+            let slug: String = arg(&args, "slug")?;
+            to_value(app.delete_procedure(&slug).map_err(e)?)
+        }
         "timeline" => {
             let days_ago = args
                 .get("daysAgo")
