@@ -236,3 +236,41 @@ pub struct SpeechDto {
     pub sentences: usize,
     pub interrupted: bool,
 }
+
+/// Item da agenda para a interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgendaItemDto {
+    pub id: Uuid,
+    pub short_id: String,
+    pub kind: String,
+    pub text: String,
+    pub due: String,
+    pub due_label: String,
+    pub repeat: String,
+    pub repeat_label: String,
+    pub origin: String,
+}
+
+impl From<crate::agenda::AgendaItem> for AgendaItemDto {
+    fn from(item: crate::agenda::AgendaItem) -> Self {
+        let kind = match item.kind {
+            crate::agenda::AgendaKind::Reminder => "reminder",
+            crate::agenda::AgendaKind::Task => "task",
+        };
+        Self {
+            id: item.id,
+            short_id: item.short_id(),
+            kind: kind.to_owned(),
+            text: item.text.clone(),
+            due: item.due.to_rfc3339(),
+            due_label: crate::agenda::format_local(item.due),
+            repeat: serde_json::to_value(item.repeat)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            repeat_label: item.repeat.label().to_owned(),
+            origin: item.origin,
+        }
+    }
+}

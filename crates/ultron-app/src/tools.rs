@@ -21,6 +21,7 @@ use ultron_memory::VaultIndex;
 use ultron_providers::{LlmImage, ToolDefinition};
 use ultron_security::{RiskLevel, ScopeHandle, ToolRule, normalize_in};
 
+use crate::agenda::{Agenda, AgendaKind, Repeat, now_line, parse_when};
 use crate::cli_anything::{self, Harness};
 use crate::external_mcp::ExternalMcps;
 use crate::recall::ConversationMemory;
@@ -52,6 +53,10 @@ pub const OPEN_FOLDER: &str = "open_folder";
 pub const TRASH_FILE: &str = "trash_file";
 pub const UNDO_LAST_CHANGE: &str = "undo_last_change";
 pub const REMEMBER: &str = "remember";
+pub const SCHEDULE_REMINDER: &str = "schedule_reminder";
+pub const SCHEDULE_TASK: &str = "schedule_task";
+pub const LIST_SCHEDULE: &str = "list_schedule";
+pub const CANCEL_SCHEDULE: &str = "cancel_schedule";
 
 /// Quantas alterações de arquivo dá para desfazer.
 const MAX_UNDO: usize = 20;
@@ -123,6 +128,13 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         rule(UNDO_LAST_CHANGE, RiskLevel::L2, false),
         // Grava só na pasta do Ultron no vault: auditado, sem aprovação.
         rule(REMEMBER, RiskLevel::L1, false),
+        // Agenda: lembrete só avisa; tarefa roda um pedido depois, sem o
+        // usuário olhando, então agendar pede aprovação. Na hora, cada ação
+        // da tarefa passa de novo pela política e pelas aprovações.
+        rule(LIST_SCHEDULE, RiskLevel::L0, false),
+        rule(SCHEDULE_REMINDER, RiskLevel::L1, false),
+        rule(SCHEDULE_TASK, RiskLevel::L2, false),
+        rule(CANCEL_SCHEDULE, RiskLevel::L1, false),
     ]
 }
 
@@ -146,6 +158,8 @@ pub struct AppTools {
     undo: Arc<Mutex<Vec<UndoEntry>>>,
     /// Memória automática (fatos do usuário e resumos das conversas).
     memory: Option<Arc<ConversationMemory>>,
+    /// Lembretes e tarefas agendadas.
+    agenda: Option<Arc<Agenda>>,
 }
 
 /// Como era o arquivo antes de uma escrita do Ultron.
@@ -181,6 +195,49 @@ impl AppTools {
             external: None,
             undo: Arc::new(Mutex::new(Vec::new())),
             memory: None,
+            agenda: None,
+        }
+    }
+
+    /// Liga as ferramentas da agenda.
+    pub fn with_agenda(mut self, agenda: Arc<Agenda>) -> Self {
+        self.agenda = Some(agenda);
+        self
+    }
+
+    fn agenda_call(&self, tool: &str, input: &Value) -> Result<String, String> {
+        let agenda = self
+            .agenda
+            .as_ref()
+            .ok_or_else(|| String::from("agenda desligada"))?;
+        match tool {
+            LIST_SCHEDULE => {
+                let items = agenda.list();
+                let mut out = now_line();
+                if items.is_empty() {
+                    out.push_str("\nA agenda está vazia.");
+                }
+                for item in items {
+                    out.push('\n');
+                    out.push_str(&item.describe());
+                }
+                Ok(out)
+            }
+            CANCEL_SCHEDULE => {
+                let removed = agenda.cancel(str_field(input, "id")?)?;
+                Ok(format!("cancelado: {}", removed.describe()))
+            }
+            _ => {
+                let (kind, field) = if tool == SCHEDULE_TASK {
+                    (AgendaKind::Task, "prompt")
+                } else {
+                    (AgendaKind::Reminder, "text")
+                };
+                let due = parse_when(input, chrono::Local::now())?;
+                let repeat = Repeat::parse(input.get("repeat").and_then(Value::as_str))?;
+                let item = agenda.add(kind, str_field(input, field)?, due, repeat, "ultron")?;
+                Ok(format!("agendado: {}", item.describe()))
+            }
         }
     }
 
@@ -882,6 +939,9 @@ impl AppTools {
             CLIPBOARD_READ | CLIPBOARD_WRITE | SET_VOLUME | SET_BRIGHTNESS | LOCK_SCREEN
             | POWER | OPEN_FOLDER | TRASH_FILE => self.system_call(tool, input),
             UNDO_LAST_CHANGE => self.undo_last_change(),
+            LIST_SCHEDULE | SCHEDULE_REMINDER | SCHEDULE_TASK | CANCEL_SCHEDULE => {
+                self.agenda_call(tool, input)
+            }
             REMEMBER => match &self.memory {
                 Some(memory) => memory.remember(str_field(input, "fact")?),
                 None => Err(String::from("memória desligada (nenhum vault)")),
@@ -1039,6 +1099,38 @@ impl AppTools {
                     "properties": { "fact": { "type": "string" } },
                     "required": ["fact"],
                 }),
+            ));
+        }
+        if self.agenda.is_some() {
+            let when = json!({
+                "in_minutes": { "type": "number", "description": "Daqui a quantos minutos" },
+                "at": { "type": "string", "description": "Horário local: AAAA-MM-DD HH:MM, ou HH:MM (hoje, ou amanhã se já passou)" },
+                "repeat": { "type": "string", "enum": ["never", "hourly", "daily", "weekdays", "weekly"] },
+            });
+            let with = |field: &str, about: &str| {
+                let mut props = when.clone();
+                props[field] = json!({ "type": "string", "description": about });
+                json!({ "type": "object", "properties": props, "required": [field] })
+            };
+            defs.push(def(
+                SCHEDULE_REMINDER,
+                "Agenda um lembrete: na hora, o Ultron avisa o usuário (notificação e voz). Diga quando com in_minutes ou at; list_schedule mostra a hora atual.",
+                with("text", "O que lembrar, como o usuário vai ler"),
+            ));
+            defs.push(def(
+                SCHEDULE_TASK,
+                "Agenda uma tarefa: na hora, o Ultron executa o pedido numa conversa nova (com as mesmas ferramentas, política e aprovações) e avisa o resultado. Ex.: \"todo dia às 8h, resuma meus e-mails\". Pede aprovação.",
+                with("prompt", "O pedido completo, como se o usuário escrevesse na hora"),
+            ));
+            defs.push(def(
+                LIST_SCHEDULE,
+                "Mostra a hora atual e os lembretes e tarefas agendados, com o id de cada um.",
+                json!({ "type": "object", "properties": {} }),
+            ));
+            defs.push(def(
+                CANCEL_SCHEDULE,
+                "Cancela um lembrete ou tarefa da agenda pelo id (os 8 caracteres de list_schedule).",
+                json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
             ));
         }
         if self.system.is_some() {

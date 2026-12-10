@@ -37,6 +37,18 @@ export interface AppStatusDto {
   mcpServers?: McpServerDto[];
 }
 
+export interface AgendaItemDto {
+  id: string;
+  shortId: string;
+  kind: 'reminder' | 'task';
+  text: string;
+  due: string;
+  dueLabel: string;
+  repeat: string;
+  repeatLabel: string;
+  origin: string;
+}
+
 export interface McpServerDto {
   name: string;
   connected: boolean;

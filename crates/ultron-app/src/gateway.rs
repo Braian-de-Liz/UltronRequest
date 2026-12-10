@@ -46,7 +46,8 @@ Ações que mexem em algo pedem a aprovação do usuário na tela do Ultron; se 
 e siga sem insistir nem contornar por outra ferramenta. Para operar janelas, use list_windows \
 e screenshot para ver o que está aberto antes de clicar ou digitar. A memória de longo prazo \
 do usuário é a do Ultron: consulte com vault_search e guarde fatos e preferências duráveis \
-dele com remember (não use a memória própria do agente). Responda em português do \
+dele com remember (não use a memória própria do agente). Lembretes e tarefas para depois vão \
+na agenda do Ultron (schedule_reminder, schedule_task; list_schedule mostra a hora atual). Responda em português do \
 Brasil, de forma curta e natural: a resposta pode ser falada em voz alta.";
 
 use crate::approvals::UiApprovalGate;

@@ -47,6 +47,7 @@ class FakeBackend implements Backend {
   listener: ((e: UiEventDto) => void) | null = null;
   pendingTurn: ((reply: { reply: string }) => void) | null = null;
   st = status();
+  agenda: Array<Record<string, unknown>> = [];
 
   async invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
     this.calls.push({ command, args });
@@ -106,6 +107,26 @@ class FakeBackend implements Backend {
           };
           return this.st;
         }
+        case 'agenda':
+          return this.agenda;
+        case 'add_agenda_item': {
+          const item = {
+            id: `id-${this.agenda.length + 1}`,
+            shortId: `id${this.agenda.length + 1}`,
+            kind: args.kind,
+            text: String(args.text),
+            due: '2026-12-11T09:00:00Z',
+            dueLabel: 'sexta-feira 11/12/2026 09:00',
+            repeat: String(args.repeat),
+            repeatLabel: args.repeat === 'daily' ? 'todo dia' : 'uma vez',
+            origin: 'interface',
+          };
+          this.agenda = [...this.agenda, item];
+          return item;
+        }
+        case 'cancel_agenda_item':
+          this.agenda = this.agenda.filter((i) => i.id !== args.id);
+          return this.agenda;
         case 'remove_mcp_server': {
           this.st = { ...this.st, mcpServers: (this.st.mcpServers ?? []).filter((s) => s.name !== args.name) };
           return this.st;
@@ -316,6 +337,31 @@ describe('Ultron ligado ao Core', () => {
 
     await user.click(screen.getByRole('button', { name: 'Remover spotify' }));
     await waitFor(() => expect(screen.getByTestId('mcp-panel')).not.toHaveTextContent('spotify'));
+  });
+
+  it('agenda lembretes e tarefas e avisa quando o lembrete chega', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'agenda')).toBe(true));
+    await user.click(screen.getByRole('button', { name: 'Configurações' }));
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Tipo' }), 'task');
+    await user.type(screen.getByRole('textbox', { name: 'Pedido da tarefa' }), 'Resuma meus e-mails');
+    await user.type(screen.getByLabelText('Quando'), '2026-12-11T09:00');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Repetir' }), 'daily');
+    await user.click(screen.getByRole('button', { name: 'Agendar' }));
+    await waitFor(() => expect(screen.getByTestId('agenda-panel')).toHaveTextContent('Resuma meus e-mails'));
+    expect(screen.getByTestId('agenda-panel')).toHaveTextContent('todo dia');
+    const call = backend.calls.find((c) => c.command === 'add_agenda_item');
+    expect(call?.args).toMatchObject({ kind: 'task', at: '2026-12-11 09:00', repeat: 'daily' });
+
+    await user.click(screen.getByRole('button', { name: 'Cancelar Resuma meus e-mails' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('agenda-panel')).not.toHaveTextContent('Resuma meus e-mails'),
+    );
+
+    act(() => backend.emit({ kind: 'agenda.reminder', payload: { text: 'tomar água' } }));
+    expect(await screen.findByTestId('notice')).toHaveTextContent('Lembrete: tomar água');
   });
 
   it('mostra auditoria real e o estado vazio do grafo sem vault', async () => {

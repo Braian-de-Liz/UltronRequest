@@ -8,6 +8,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use chrono::Utc;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use ultron_core::{
@@ -25,13 +26,14 @@ use ultron_security::{
 use uuid::Uuid;
 
 use crate::acp_policy::AcpPolicy;
+use crate::agenda::{AGENDA_FILE, Agenda, AgendaItem, AgendaKind, Repeat, parse_when};
 use crate::approval_server::{ApprovalServer, start_approval_server};
 use crate::approvals::UiApprovalGate;
 use crate::config::{AppConfig, McpServerSettings, NativeApi};
 use crate::dto::{
-    AppStatus, ApprovalDto, AuditDto, FoldersDto, GraphDto, GraphEdgeDto, GraphNodeDto,
-    McpServerDto, MessageDto, ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent, VaultStatus,
-    VoiceStatus,
+    AgendaItemDto, AppStatus, ApprovalDto, AuditDto, FoldersDto, GraphDto, GraphEdgeDto,
+    GraphNodeDto, McpServerDto, MessageDto, ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent,
+    VaultStatus, VoiceStatus,
 };
 use crate::external_mcp::ExternalMcps;
 use crate::gateway::{ActiveTurns, ToolGate, gateway_tools};
@@ -57,6 +59,12 @@ Quando o usuário contar algo durável sobre ele (preferências, nomes, onde fic
 ou pedir para lembrar, guarde com a ferramenta remember.";
 
 const POLICY_AUDIT_FILE: &str = "policy-audit.jsonl";
+/// Mesmo sem nada agendado, o laço da agenda acorda de vez em quando (o
+/// relógio pode ter mudado, o computador pode ter dormido).
+const AGENDA_IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+pub const EVENT_REMINDER: &str = "agenda.reminder";
+pub const EVENT_TASK_STARTED: &str = "agenda.task_started";
+pub const EVENT_TASK_DONE: &str = "agenda.task_done";
 /// Pasta de memória (dentro dos dados do app) quando não há ULTRON_VAULT.
 pub const DEFAULT_VAULT_DIR: &str = "memoria";
 /// Quanto um comando do Claude Code espera pela decisão humana.
@@ -120,6 +128,8 @@ struct Inner {
     _agent_mcps: Vec<McpHandle>,
     /// Resumo automático das conversas no vault.
     conversation_memory: Option<Arc<ConversationMemory>>,
+    /// Lembretes e tarefas agendadas.
+    agenda: Arc<Agenda>,
 }
 
 impl std::fmt::Debug for UltronApp {
@@ -357,6 +367,8 @@ impl UltronApp {
         if let Some(memory) = &conversation_memory {
             app_tools = app_tools.with_memory(memory.clone());
         }
+        let agenda = Arc::new(Agenda::load(&data_dir.join(AGENDA_FILE)));
+        app_tools = app_tools.with_agenda(agenda.clone());
         // MCPs externos do usuário, conectados uma vez para todos os cérebros.
         let external = Arc::new(ExternalMcps::connect(&config.mcp_servers, &root).await);
         for status in external.status() {
@@ -792,7 +804,7 @@ impl UltronApp {
             .or_else(detect_tts)
             .map(|cmd| Arc::new(CommandTts::new(cmd)));
 
-        Ok(Self {
+        let app = Self {
             inner: Arc::new(Inner {
                 core,
                 profile: Mutex::new(config.profile),
@@ -820,8 +832,158 @@ impl UltronApp {
                 external,
                 _agent_mcps: agent_mcps,
                 conversation_memory,
+                agenda,
             }),
-        })
+        };
+        app.start_agenda();
+        Ok(app)
+    }
+
+    /// Laço da agenda: dorme até o próximo item (ou uma mudança) e dispara
+    /// o que venceu. Segura só uma referência fraca ao app.
+    fn start_agenda(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let agenda = self.inner.agenda.clone();
+        tokio::spawn(async move {
+            loop {
+                let wait = agenda
+                    .next_due()
+                    .map(|due| (due - Utc::now()).to_std().unwrap_or_default())
+                    .unwrap_or(AGENDA_IDLE_CHECK)
+                    .min(AGENDA_IDLE_CHECK);
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = agenda.changed() => {}
+                }
+                let due = agenda.take_due(Utc::now());
+                if due.is_empty() {
+                    if weak.strong_count() == 0 {
+                        return;
+                    }
+                    continue;
+                }
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let app = UltronApp { inner };
+                for item in due {
+                    let app = app.clone();
+                    tokio::spawn(async move { app.fire(item).await });
+                }
+            }
+        });
+    }
+
+    fn publish(&self, kind: &str, correlation: Uuid, payload: Value) {
+        self.inner.core.events().publish(ultron_events::Event::new(
+            Uuid::new_v4(),
+            kind,
+            Utc::now(),
+            correlation,
+            ultron_events::EventSource::System,
+            payload,
+        ));
+    }
+
+    /// Dispara um item da agenda.
+    async fn fire(&self, item: AgendaItem) {
+        let base = json!({
+            "id": item.id,
+            "text": item.text,
+            "repeat": item.repeat,
+            "due": item.due.to_rfc3339(),
+        });
+        if item.kind == AgendaKind::Reminder {
+            tracing::info!(text = %item.text, "agenda: lembrete");
+            self.publish(EVENT_REMINDER, item.id, base);
+            return;
+        }
+        let Some(provider) = self.task_provider() else {
+            let mut payload = base;
+            payload["ok"] = json!(false);
+            payload["reply"] = json!("nenhum cérebro disponível para rodar a tarefa");
+            self.publish(EVENT_TASK_DONE, item.id, payload);
+            return;
+        };
+        let title: String = format!("⏰ {}", item.text.chars().take(60).collect::<String>());
+        let session = match self.create_session(&title).await {
+            Ok(session) => session,
+            Err(err) => {
+                let mut payload = base;
+                payload["ok"] = json!(false);
+                payload["reply"] = json!(err.to_string());
+                self.publish(EVENT_TASK_DONE, item.id, payload);
+                return;
+            }
+        };
+        let mut payload = base;
+        payload["sessionId"] = json!(session.id);
+        payload["providerId"] = json!(provider);
+        self.publish(EVENT_TASK_STARTED, item.id, payload.clone());
+        let prompt = format!(
+            "[Tarefa agendada pelo usuário, rodando agora sem ele necessariamente olhando. \
+             Faça o pedido e termine com um resumo curto do resultado.]\n\n{}",
+            item.text
+        );
+        let result = self.send(session.id, &provider, &prompt).await;
+        let (ok, reply) = match result {
+            Ok(turn) => (true, turn.reply),
+            Err(err) => (false, err.to_string()),
+        };
+        payload["ok"] = json!(ok);
+        payload["reply"] = json!(reply.chars().take(600).collect::<String>());
+        self.publish(EVENT_TASK_DONE, item.id, payload);
+    }
+
+    /// Quem roda as tarefas: o Nativo, senão o primeiro agente disponível.
+    fn task_provider(&self) -> Option<String> {
+        if self.inner.native.is_some() {
+            return Some(NATIVE_ID.to_owned());
+        }
+        self.inner
+            .providers
+            .iter()
+            .find(|p| p.available)
+            .map(|p| p.id.clone())
+    }
+
+    pub fn agenda(&self) -> Vec<AgendaItemDto> {
+        self.inner
+            .agenda
+            .list()
+            .into_iter()
+            .map(AgendaItemDto::from)
+            .collect()
+    }
+
+    /// Lembrete ou tarefa criado pela interface (o usuário já decidiu).
+    pub fn add_agenda_item(
+        &self,
+        kind: &str,
+        text: &str,
+        when: &Value,
+        repeat: Option<&str>,
+    ) -> Result<AgendaItemDto, AppError> {
+        let kind = match kind {
+            "reminder" => AgendaKind::Reminder,
+            "task" => AgendaKind::Task,
+            other => return Err(AppError::Invalid(format!("tipo inválido: {other}"))),
+        };
+        let due = parse_when(when, chrono::Local::now()).map_err(AppError::Invalid)?;
+        let repeat = Repeat::parse(repeat).map_err(AppError::Invalid)?;
+        self.inner
+            .agenda
+            .add(kind, text, due, repeat, "interface")
+            .map(AgendaItemDto::from)
+            .map_err(AppError::Invalid)
+    }
+
+    pub fn cancel_agenda_item(&self, id: &str) -> Result<(), AppError> {
+        self.inner
+            .agenda
+            .cancel(id)
+            .map(|_| ())
+            .map_err(AppError::Invalid)
     }
 
     pub fn core(&self) -> &UltronCore {

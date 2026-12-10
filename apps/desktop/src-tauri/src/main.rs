@@ -186,6 +186,38 @@ fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 /// Onde procurar o `ultron-hook`: ao lado do executável e nos recursos do
 /// instalador (cópia instalada), ou no target do workspace no mesmo perfil
 /// (compilado do repositório). Sem nenhum, o app procura no PATH.
+/// Lembretes e tarefas da agenda viram notificação do sistema, mesmo com a
+/// janela escondida na bandeja.
+fn notify_agenda(app: &tauri::AppHandle, event: &ultron_events::Event) {
+    use tauri_plugin_notification::NotificationExt;
+    let text = |key: &str| {
+        event
+            .payload
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (title, body) = match event.event_type.as_str() {
+        ultron_app::EVENT_REMINDER => (String::from("Lembrete do Ultron"), text("text")),
+        ultron_app::EVENT_TASK_DONE => {
+            let ok = event.payload.get("ok").and_then(serde_json::Value::as_bool) == Some(true);
+            (
+                format!(
+                    "{}: {}",
+                    if ok { "Tarefa feita" } else { "Tarefa falhou" },
+                    text("text")
+                ),
+                text("reply"),
+            )
+        }
+        _ => return,
+    };
+    if let Err(err) = app.notification().builder().title(title).body(body).show() {
+        eprintln!("[ultron] notificação: {err}");
+    }
+}
+
 fn find_hook<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     let name = format!("ultron-hook{}", std::env::consts::EXE_SUFFIX);
     let profile = if cfg!(debug_assertions) {
@@ -264,6 +296,7 @@ fn main() {
                 loop {
                     match events.recv().await {
                         Ok(event) => {
+                            notify_agenda(&handle, &event);
                             let _ = handle.emit(EVENT_NAME, UltronApp::to_ui_event(&event));
                         }
                         Err(ultron_events::RecvError::Lagged(_)) => {

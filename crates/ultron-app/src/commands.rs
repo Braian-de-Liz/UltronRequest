@@ -23,6 +23,9 @@ pub const COMMANDS: &[&str] = &[
     "remove_folder",
     "add_mcp_server",
     "remove_mcp_server",
+    "agenda",
+    "add_agenda_item",
+    "cancel_agenda_item",
     "audit_log",
     "knowledge_graph",
     "transcribe",
@@ -127,6 +130,21 @@ pub async fn invoke(app: &UltronApp, command: &str, args: Value) -> Result<Value
             let name: String = arg(&args, "name")?;
             app.remove_mcp_server(&name).map_err(e)?;
             to_value(app.status())
+        }
+        "agenda" => to_value(app.agenda()),
+        "add_agenda_item" => {
+            let kind: String = arg(&args, "kind")?;
+            let text: String = arg(&args, "text")?;
+            let repeat = args.get("repeat").and_then(Value::as_str);
+            to_value(
+                app.add_agenda_item(&kind, &text, &args, repeat)
+                    .map_err(e)?,
+            )
+        }
+        "cancel_agenda_item" => {
+            let id: String = arg(&args, "id")?;
+            app.cancel_agenda_item(&id).map_err(e)?;
+            to_value(app.agenda())
         }
         "audit_log" => {
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;

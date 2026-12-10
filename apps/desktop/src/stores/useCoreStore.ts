@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type {
+  AgendaItemDto,
   ApprovalDto,
   AppStatusDto,
   AuditDto,
@@ -28,6 +29,7 @@ import type {
 } from '../types/ultron';
 import type { UltronStore } from './types';
 import type { NewMcpServer } from '../components/McpServersPanel';
+import type { NewAgendaItem } from '../components/AgendaPanel';
 
 const PROVIDER_PREFERENCE = ['claude-code', 'native-engine', 'antigravity-acp', 'kiro-acp'];
 
@@ -221,6 +223,7 @@ export function useCoreStore(backend: Backend): UltronStore {
   const [activeProvider, setActiveProvider] = useState<ProviderId>('claude-code');
   const [profile, setProfileState] = useState<AutonomyProfile>('assisted');
   const [notice, setNotice] = useState<string | null>(null);
+  const [agenda, setAgenda] = useState<AgendaItemDto[]>([]);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [speakReplies, setSpeakReplies] = useState(true);
   const [conversationMode, setConversationMode] = useState(false);
@@ -246,6 +249,11 @@ export function useCoreStore(backend: Backend): UltronStore {
   const fail = useCallback((err: unknown) => {
     setNotice(err instanceof Error ? err.message : String(err));
   }, []);
+
+  const refreshAgenda = useCallback(async () => {
+    const items = await backend.invoke<AgendaItemDto[] | null>('agenda').catch(() => null);
+    setAgenda(items ?? []);
+  }, [backend]);
 
   /** Fala pelo Core; sem voz no Core, pela voz do navegador (WebView2/SAPI). */
   const speakOne = useCallback(
@@ -387,6 +395,8 @@ export function useCoreStore(backend: Backend): UltronStore {
       await loadMessages(list[0].id);
       const pending = await backend.invoke<ApprovalDto[]>('pending_approvals');
       if (alive) setApprovals(pending.map(toApproval));
+      const items = await backend.invoke<AgendaItemDto[] | null>('agenda').catch(() => null);
+      if (alive) setAgenda(items ?? []);
     })().catch(fail);
     return () => {
       alive = false;
@@ -437,6 +447,25 @@ export function useCoreStore(backend: Backend): UltronStore {
         case 'session.updated':
           void loadSessions().catch(() => {});
           break;
+        case 'agenda.reminder': {
+          const text = typeof payload.text === 'string' ? payload.text : '';
+          setNotice(`⏰ Lembrete: ${text}`);
+          if (speakRef.current) enqueueSpeech([`Lembrete: ${text}`]);
+          void refreshAgenda();
+          break;
+        }
+        case 'agenda.task_started':
+          void loadSessions().catch(() => {});
+          void refreshAgenda();
+          break;
+        case 'agenda.task_done': {
+          const text = typeof payload.text === 'string' ? payload.text : '';
+          const reply = typeof payload.reply === 'string' ? payload.reply : '';
+          const ok = payload.ok === true;
+          setNotice(`${ok ? '✅ Tarefa feita' : '⚠ Tarefa falhou'}: ${text}${reply ? ` — ${reply}` : ''}`);
+          void loadSessions().catch(() => {});
+          break;
+        }
         case 'ui.hotkey':
           // O app desktop já encolheu a janela e a trouxe para a frente.
           hotkeyRef.current();
@@ -450,7 +479,7 @@ export function useCoreStore(backend: Backend): UltronStore {
       }
     };
     return backend.listen(onEvent);
-  }, [backend, enqueueSpeech, loadMessages, loadSessions, settle]);
+  }, [backend, enqueueSpeech, loadMessages, loadSessions, refreshAgenda, settle]);
 
   useEffect(() => {
     approvalsRef.current = approvals.length;
@@ -629,6 +658,31 @@ export function useCoreStore(backend: Backend): UltronStore {
       backend
         .invoke<AppStatusDto>('remove_mcp_server', { name })
         .then(setStatus)
+        .catch(fail);
+    },
+    [backend, fail],
+  );
+
+  const addAgendaItem = useCallback(
+    (item: NewAgendaItem) =>
+      backend
+        .invoke<AgendaItemDto>('add_agenda_item', { ...item })
+        .then(async () => {
+          await refreshAgenda();
+          return true;
+        })
+        .catch((err: unknown) => {
+          fail(err);
+          return false;
+        }),
+    [backend, fail, refreshAgenda],
+  );
+
+  const cancelAgendaItem = useCallback(
+    (id: string) => {
+      backend
+        .invoke<AgendaItemDto[] | null>('cancel_agenda_item', { id })
+        .then((items) => setAgenda(items ?? []))
         .catch(fail);
     },
     [backend, fail],
@@ -846,6 +900,9 @@ export function useCoreStore(backend: Backend): UltronStore {
     removeFolder,
     addMcpServer,
     removeMcpServer,
+    agenda,
+    addAgendaItem,
+    cancelAgendaItem,
     graph,
     refreshAudit,
     refreshGraph,

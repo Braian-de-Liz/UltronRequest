@@ -6,6 +6,7 @@
 //! vault no contexto, operador de sistema e voz. Não depende de Tauri.
 
 pub mod acp_policy;
+pub mod agenda;
 mod app;
 mod approval_server;
 mod approvals;
@@ -22,6 +23,9 @@ pub mod scope;
 pub mod tools;
 pub mod voice;
 
-pub use app::{AppError, NATIVE_ID, PERSONA, UltronApp, claude_tool_rules, parse_profile, which};
+pub use app::{
+    AppError, EVENT_REMINDER, EVENT_TASK_DONE, EVENT_TASK_STARTED, NATIVE_ID, PERSONA, UltronApp,
+    claude_tool_rules, parse_profile, which,
+};
 pub use approvals::UiApprovalGate;
 pub use config::AppConfig;

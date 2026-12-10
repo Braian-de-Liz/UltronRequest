@@ -1,5 +1,6 @@
+import type { NewAgendaItem } from '../components/AgendaPanel';
 import type { NewMcpServer } from '../components/McpServersPanel';
-import type { AppStatusDto } from '../services/backend';
+import type { AgendaItemDto, AppStatusDto } from '../services/backend';
 import type {
   ActiveView,
   AuditEvent,
@@ -38,6 +39,10 @@ export interface UltronStore {
   /** Grava uma conexão MCP; `false` se o Core recusou. */
   addMcpServer: (server: NewMcpServer) => Promise<boolean>;
   removeMcpServer: (name: string) => void;
+  /** Lembretes e tarefas agendadas. */
+  agenda: AgendaItemDto[];
+  addAgendaItem: (item: NewAgendaItem) => Promise<boolean>;
+  cancelAgendaItem: (id: string) => void;
 
   providers: ProviderInfo[];
   coreState: CoreState;

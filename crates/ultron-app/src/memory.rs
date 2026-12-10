@@ -87,12 +87,13 @@ impl ContextProvider for VaultContext {
                 .flatten()
         };
         let notes = self.notes_for(query).await;
-        match (facts, notes) {
-            (None, None) => None,
-            (Some(f), None) => Some(f),
-            (None, Some(n)) => Some(n),
-            (Some(f), Some(n)) => Some(format!("{f}\n\n{n}")),
+        // A hora entra sempre: lembretes e tarefas dependem dela.
+        let mut out = crate::agenda::now_line();
+        for part in [facts, notes].into_iter().flatten() {
+            out.push_str("\n\n");
+            out.push_str(&part);
         }
+        Some(out)
     }
 }
 

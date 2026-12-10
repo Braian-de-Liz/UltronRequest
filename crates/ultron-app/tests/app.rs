@@ -170,7 +170,9 @@ async fn native_turn_asks_the_ui_for_approval_then_writes_the_file() {
     // Persona no prompt de sistema e ferramentas oferecidas ao modelo.
     let first = bodies.lock().unwrap()[0].clone();
     assert_eq!(first["messages"][0]["role"], "system");
-    assert_eq!(first["messages"][0]["content"], PERSONA);
+    let system = first["messages"][0]["content"].as_str().unwrap();
+    assert!(system.starts_with(PERSONA), "{system}");
+    assert!(system.contains("Agora é"));
     let tools: Vec<String> = first["tools"]
         .as_array()
         .unwrap()
@@ -987,4 +989,95 @@ async fn conversations_and_facts_go_to_memory_without_a_vault() {
     let sent = bodies.lock().unwrap().clone();
     let system = sent[3]["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("prefere café sem açúcar"), "{system}");
+}
+
+async fn wait_event(events: &mut ultron_events::Subscriber, kind: &str) -> ultron_events::Event {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.event_type == kind {
+                return (*event).clone();
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("evento {kind} não chegou"))
+}
+
+#[tokio::test]
+async fn reminders_fire_and_scheduled_tasks_run_with_the_native_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let (base, bodies) = llm_server(vec![
+        sse_tool(
+            "c1",
+            "schedule_reminder",
+            json!({ "text": "tomar água", "in_minutes": 0.01 }),
+        ),
+        sse_text("Combinado, te aviso."),
+        // A tarefa agendada, na hora.
+        sse_text("Feito: 3 e-mails novos, nada urgente."),
+    ])
+    .await;
+    let mut config = native_config(&project, base);
+    config.memory_idle_secs = 0;
+    let data = dir.path().join("dados");
+    let app = UltronApp::start(config, data.clone()).await.unwrap();
+    let mut events = app.subscribe();
+
+    let session = app.create_session("agenda").await.unwrap();
+    app.send(session.id, NATIVE_ID, "me lembra de tomar água")
+        .await
+        .unwrap();
+    // O Nativo sabe a hora.
+    let system = bodies.lock().unwrap()[0]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(system.contains("Agora é"), "{system}");
+
+    let reminder = wait_event(&mut events, ultron_app::EVENT_REMINDER).await;
+    assert_eq!(reminder.payload["text"], "tomar água");
+    assert!(app.agenda().is_empty());
+
+    // Tarefa criada pela interface roda numa conversa nova.
+    let item = ultron_app::commands::invoke(
+        &app,
+        "add_agenda_item",
+        json!({ "kind": "task", "text": "resuma meus e-mails", "in_minutes": 0 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(item["kind"], "task");
+    let done = wait_event(&mut events, ultron_app::EVENT_TASK_DONE).await;
+    assert_eq!(done.payload["ok"], true, "{}", done.payload);
+    assert!(
+        done.payload["reply"]
+            .as_str()
+            .unwrap()
+            .contains("3 e-mails")
+    );
+    let task_request = bodies.lock().unwrap()[2].to_string();
+    assert!(task_request.contains("resuma meus e-mails"));
+
+    // A agenda fica salva nos dados do app.
+    ultron_app::commands::invoke(
+        &app,
+        "add_agenda_item",
+        json!({ "kind": "reminder", "text": "reunião", "at": "2099-01-01 10:00", "repeat": "weekly" }),
+    )
+    .await
+    .unwrap();
+    let saved = std::fs::read_to_string(data.join("agenda.json")).unwrap();
+    assert!(saved.contains("reunião") && saved.contains("weekly"));
+    let listed = app.agenda();
+    ultron_app::commands::invoke(
+        &app,
+        "cancel_agenda_item",
+        json!({ "id": listed[0].short_id }),
+    )
+    .await
+    .unwrap();
+    assert!(app.agenda().is_empty());
 }
