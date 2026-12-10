@@ -179,6 +179,18 @@ describe('Ultron ligado ao Core', () => {
     expect(screen.getAllByText('É um assistente.')).toHaveLength(1);
   });
 
+  it('o atalho global coloca o Ultron no modo flutuante', async () => {
+    render(<App />);
+    await waitFor(() => expect(backend.listener).not.toBeNull());
+    const shell = document.querySelector('.shell');
+    expect(shell).not.toHaveClass('shell--companion');
+    act(() => backend.emit({ kind: 'ui.hotkey' }));
+    await waitFor(() => expect(document.querySelector('.shell')).toHaveClass('shell--companion'));
+    // Fora do app desktop não há o que encolher nem início automático.
+    expect(backend.calls.some((c) => c.command === 'window.companion')).toBe(false);
+    expect(screen.queryByText(/Iniciar com o sistema/)).not.toBeInTheDocument();
+  });
+
   it('abre o modal com o pedido real de aprovação e devolve a decisão ao Core', async () => {
     const user = userEvent.setup();
     render(<App />);

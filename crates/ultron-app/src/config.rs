@@ -29,7 +29,13 @@ pub struct AppConfig {
     pub antigravity: AntigravitySettings,
     pub native: Option<NativeSettings>,
     pub voice: VoiceSettings,
+    /// Atalho global que chama o Ultron de qualquer lugar (app desktop).
+    /// Vazio desliga. `ULTRON_HOTKEY` substitui.
+    pub hotkey: String,
 }
+
+/// Atalho global padrão: Win+Alt+U.
+pub const DEFAULT_HOTKEY: &str = "Super+Alt+U";
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -44,6 +50,7 @@ impl Default for AppConfig {
             antigravity: AntigravitySettings::default(),
             native: None,
             voice: VoiceSettings::default(),
+            hotkey: String::from(DEFAULT_HOTKEY),
         }
     }
 }
@@ -195,7 +202,7 @@ impl AppConfig {
     /// `ULTRON_AGY_BIN`, `ULTRON_NATIVE_API`
     /// (`anthropic`|`openai_compatible`), `ULTRON_NATIVE_MODEL`,
     /// `ULTRON_NATIVE_BASE_URL`, `ULTRON_NATIVE_KEY_ENV`, `ULTRON_STT_CMD` e
-    /// `ULTRON_TTS_CMD` (JSON com a lista de argumentos). Sem configuração
+    /// `ULTRON_TTS_CMD` (JSON com a lista de argumentos), `ULTRON_HOTKEY`. Sem configuração
     /// do Nativo, `ANTHROPIC_API_KEY` presente liga o Nativo com a Anthropic.
     pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>) {
         let non_empty = |key: &str| get(key).filter(|v| !v.trim().is_empty());
@@ -214,6 +221,9 @@ impl AppConfig {
         }
         if let Some(v) = non_empty("ULTRON_VAULT") {
             self.vault_root = Some(PathBuf::from(v));
+        }
+        if let Some(v) = get("ULTRON_HOTKEY") {
+            self.hotkey = v.trim().to_owned();
         }
         if let Some(v) = non_empty("ULTRON_CLAUDE_BIN") {
             self.claude.executable = Some(PathBuf::from(v));

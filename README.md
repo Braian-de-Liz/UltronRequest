@@ -87,6 +87,23 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 | Controles do sistema | `clipboard_read`/`clipboard_write` (área de transferência, L1), `set_volume` (nível e mudo; Windows nativo pelo Core Audio, Linux `wpctl`/`pactl`, macOS `osascript`), `set_brightness` (Windows pelo WMI, em telas de notebook; Linux `brightnessctl`), `lock_screen` (Win+L), `open_folder` (Explorer, com o arquivo selecionado), `trash_file` (Lixeira, L2) e `power` (desligar, reiniciar, suspender: sempre aprovação, em qualquer perfil). `undo_last_change` desfaz as últimas 20 alterações de arquivo do Ultron (volta o conteúdo, ou apaga o que ele criou) |
 | Programas sem integração | CLIs do [CLI-Anything](https://github.com/HKUDS/CLI-Anything) (`cli-anything-<programa>`) no PATH viram ferramentas do motor Nativo; `ULTRON_CLI_ANYTHING=off` desliga. Rodar comando sempre pede aprovação |
 
+### No dia a dia (app desktop)
+
+- **Bandeja**: fechar a janela só esconde o Ultron na bandeja; o menu do
+  ícone abre, conversa no modo flutuante, liga *Iniciar com o sistema* e
+  sai. Abrir o app de novo só traz a janela que já existe.
+- **Atalho global**: `Win+Alt+U` (troque em `"hotkey"` no `config.json` ou
+  `ULTRON_HOTKEY`; vazio desliga) abre o Ultron no modo flutuante, uma
+  janela pequena por cima de tudo no canto da tela, e já começa a ouvir.
+  Apertar de novo com ele em foco esconde.
+- **Iniciar com o sistema**: nas Configurações ou no menu da bandeja; sobe
+  escondido na bandeja.
+- **Instalador**: `bun --cwd apps/desktop run installer:windows` gera o
+  instalador `.exe` (NSIS, sem precisar de administrador) e o `.msi`, com o
+  `ultron-hook.exe` e o script de voz junto; no Linux,
+  `bun --cwd apps/desktop run installer` (`.deb`, `.rpm`, AppImage).
+  Ficam em `apps/desktop/src-tauri/target/release/bundle/`.
+
 Para conferir com um modelo de verdade (fora da suíte normal):
 
 ```bash

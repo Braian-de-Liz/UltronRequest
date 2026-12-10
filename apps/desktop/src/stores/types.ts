@@ -41,6 +41,9 @@ export interface UltronStore {
   setActiveView: (view: ActiveView) => void;
   companionMode: boolean;
   setCompanionMode: (on: boolean) => void;
+  /** Iniciar com o sistema; `null` fora do app desktop. */
+  autostart: boolean | null;
+  setAutostart: (on: boolean) => void;
   profile: AutonomyProfile;
   setProfile: (profile: AutonomyProfile) => void;
   activeProvider: ProviderId;

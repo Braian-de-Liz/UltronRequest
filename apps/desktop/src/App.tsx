@@ -313,6 +313,16 @@ export function App() {
               <span>Ler respostas em voz alta</span>
             </label>
           )}
+          {store.autostart !== null && (
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={store.autostart}
+                onChange={(e) => store.setAutostart(e.target.checked)}
+              />
+              <span>Iniciar com o sistema (fica na bandeja)</span>
+            </label>
+          )}
         </div>
       )}
 

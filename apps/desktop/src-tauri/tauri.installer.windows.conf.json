@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../../../target/release/ultron-hook.exe": "ultron-hook.exe",
+      "../../../resources/voice/ultron-speak.py": "voice/ultron-speak.py"
+    }
+  }
+}

@@ -291,6 +291,8 @@ export function useDemoStore(): UltronStore {
     setActiveView,
     companionMode,
     setCompanionMode,
+    autostart: null,
+    setAutostart: () => {},
     profile,
     setProfile,
     activeProvider,

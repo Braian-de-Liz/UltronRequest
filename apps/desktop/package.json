@@ -9,6 +9,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "installer": "tauri build --config src-tauri/tauri.installer.conf.json",
+    "installer:windows": "tauri build --config src-tauri/tauri.installer.windows.conf.json",
     "test": "bun test",
     "test:watch": "bun test --watch"
   },

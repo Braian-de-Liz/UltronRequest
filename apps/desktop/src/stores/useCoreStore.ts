@@ -213,7 +213,10 @@ export function useCoreStore(backend: Backend): UltronStore {
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [graph, setGraph] = useState<UltronStore['graph']>(null);
   const [activeView, setActiveView] = useState<ActiveView>('hud');
-  const [companionMode, setCompanionMode] = useState(false);
+  const [companionMode, setCompanionModeState] = useState(false);
+  const [autostart, setAutostartState] = useState<boolean | null>(null);
+  /** Atalho global: a função é definida depois dos eventos. */
+  const hotkeyRef = useRef<() => void>(() => {});
   const [activeProvider, setActiveProvider] = useState<ProviderId>('claude-code');
   const [profile, setProfileState] = useState<AutonomyProfile>('assisted');
   const [notice, setNotice] = useState<string | null>(null);
@@ -432,6 +435,10 @@ export function useCoreStore(backend: Backend): UltronStore {
         case 'session.created':
         case 'session.updated':
           void loadSessions().catch(() => {});
+          break;
+        case 'ui.hotkey':
+          // O app desktop já encolheu a janela e a trouxe para a frente.
+          hotkeyRef.current();
           break;
         case 'ui.resync':
           void loadSessions().catch(() => {});
@@ -692,6 +699,48 @@ export function useCoreStore(backend: Backend): UltronStore {
     resumeListening();
   }, [resumeListening, stopSpeech]);
 
+  // Modo flutuante: no app desktop a janela encolhe e fica por cima.
+  const setCompanionMode = useCallback(
+    (on: boolean) => {
+      setCompanionModeState(on);
+      if (backend.transport === 'tauri') {
+        void backend.invoke('window.companion', { on }).catch(() => {});
+      }
+    },
+    [backend],
+  );
+
+  hotkeyRef.current = () => {
+    setCompanionModeState(true);
+    if (!conversationRef.current && statusRef.current?.voice.stt) toggleConversation();
+  };
+
+  useEffect(() => {
+    if (backend.transport !== 'tauri') return;
+    let alive = true;
+    backend
+      .invoke<{ enabled: boolean }>('autostart.get')
+      .then((r) => alive && setAutostartState(r.enabled))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [backend]);
+
+  const setAutostart = useCallback(
+    (on: boolean) => {
+      setAutostartState(on);
+      backend
+        .invoke<{ enabled: boolean }>('autostart.set', { enabled: on })
+        .then((r) => setAutostartState(r.enabled))
+        .catch((err) => {
+          setAutostartState(!on);
+          fail(`Iniciar com o sistema: ${err instanceof Error ? err.message : err}`);
+        });
+    },
+    [backend, fail],
+  );
+
   const togglePushToTalk = useCallback(() => {
     // Na conversa, o clique enquanto o Ultron fala só o interrompe: ao calar,
     // o microfone volta a ouvir sozinho.
@@ -780,6 +829,8 @@ export function useCoreStore(backend: Backend): UltronStore {
     setActiveView,
     companionMode,
     setCompanionMode,
+    autostart,
+    setAutostart,
     profile,
     setProfile,
     activeProvider,
