@@ -179,12 +179,25 @@ pub(crate) async fn ask_human(
     let approval_id = request.approval_id;
     let session_id = request.session_id;
     let provider = request.provider_id.clone();
+    if gate.standing_approval(&request) {
+        emit(
+            core,
+            session_id,
+            &provider,
+            types::APPROVAL_AUTO,
+            serde_json::to_value(&request).unwrap_or(Value::Null),
+        )
+        .await;
+        return ApprovalResponse::Approved;
+    }
+    let mut payload = serde_json::to_value(&request).unwrap_or(Value::Null);
+    payload["grantable"] = json!(gate.grantable(&request));
     emit(
         core,
         session_id,
         &provider,
         types::APPROVAL_REQUESTED,
-        serde_json::to_value(&request).unwrap_or(Value::Null),
+        payload,
     )
     .await;
     let response = tokio::time::timeout(wait, gate.request(request))

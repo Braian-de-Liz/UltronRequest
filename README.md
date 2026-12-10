@@ -90,6 +90,17 @@ O que liga cada peça (variáveis de ambiente ou `config.json` na pasta de dados
 
 ### No dia a dia (app desktop)
 
+- **Aprovar por um tempo**: no modal, *Aprovar por 15 min* libera a mesma
+  ferramenta naquela conversa por 15 minutos (as chamadas seguintes passam
+  sem perguntar e aparecem como "pelo prazo"). Só existe para ações sem
+  efeito externo: digitar ou clicar em outra janela, rodar CLI, desligar o
+  computador, o terminal do Claude Code e as ferramentas dos MCPs externos
+  sempre perguntam, uma por uma. A aba *Hoje* mostra o que está liberado e
+  revoga tudo com um clique.
+- **Hoje**: a aba *Hoje* conta o que o Ultron fez no dia, em português e na
+  ordem: conversas, cada ação (que arquivo editou, que programa abriu),
+  aprovações e negativas, lembretes e tarefas da agenda e resumos guardados
+  na memória. *Dia anterior* volta no tempo.
 - **Bandeja**: fechar a janela só esconde o Ultron na bandeja; o menu do
   ícone abre, conversa no modo flutuante, liga *Iniciar com o sistema* e
   sai. Abrir o app de novo só traz a janela que já existe.

@@ -1081,3 +1081,105 @@ async fn reminders_fire_and_scheduled_tasks_run_with_the_native_engine() {
     .unwrap();
     assert!(app.agenda().is_empty());
 }
+
+#[tokio::test]
+async fn timed_approval_covers_repeats_but_never_external_effects_and_shows_in_the_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let (base, _bodies) = llm_server(vec![
+        sse_tool(
+            "c1",
+            "write_file",
+            json!({ "path": "a.txt", "content": "1" }),
+        ),
+        sse_text("Feito o a."),
+        sse_tool(
+            "c2",
+            "write_file",
+            json!({ "path": "b.txt", "content": "2" }),
+        ),
+        sse_text("Feito o b."),
+        sse_tool(
+            "c3",
+            "type_text",
+            json!({ "window": "Bloco", "text": "oi" }),
+        ),
+        sse_text("Não digitei."),
+    ])
+    .await;
+    let mut config = native_config(&project, base);
+    config.memory_idle_secs = 0;
+    let app = UltronApp::start(config, dir.path().join("dados"))
+        .await
+        .unwrap();
+    let session = app.create_session("prazo").await.unwrap();
+    let mut events = app.subscribe();
+
+    // Primeira escrita: o modal oferece o prazo e o usuário aprova por 15 min.
+    let ui = app.clone();
+    let clicker = tokio::spawn(async move {
+        let requested = wait_event(&mut events, types::APPROVAL_REQUESTED).await;
+        assert_eq!(requested.payload["grantable"], true);
+        let id = requested.payload["approval_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let ok = ultron_app::commands::invoke(
+            &ui,
+            "resolve_approval",
+            json!({ "approvalId": id, "approved": true, "grantMinutes": 15 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok, true);
+        events
+    });
+    app.send(session.id, NATIVE_ID, "grave a").await.unwrap();
+    let mut events = clicker.await.unwrap();
+    assert_eq!(app.grants().len(), 1);
+
+    // Segunda escrita na mesma conversa: passa sem perguntar.
+    app.send(session.id, NATIVE_ID, "grave b").await.unwrap();
+    assert_eq!(std::fs::read_to_string(project.join("b.txt")).unwrap(), "2");
+    wait_event(&mut events, types::APPROVAL_AUTO).await;
+
+    // Digitar em outra janela tem efeito externo: pergunta, sem oferecer prazo.
+    let ui = app.clone();
+    let denier = tokio::spawn(async move {
+        let requested = wait_event(&mut events, types::APPROVAL_REQUESTED).await;
+        assert_eq!(requested.payload["tool"], "type_text");
+        assert_eq!(requested.payload["grantable"], false);
+        let id: uuid::Uuid = requested.payload["approval_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(ui.resolve_approval_for(id, false, 15));
+    });
+    app.send(session.id, NATIVE_ID, "digite oi").await.unwrap();
+    denier.await.unwrap();
+
+    let day = ultron_app::commands::invoke(&app, "timeline", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(day["counts"]["autoApproved"], 1, "{day}");
+    assert_eq!(day["counts"]["denied"], 1);
+    let texts: Vec<&str> = day["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["text"].as_str().unwrap())
+        .collect();
+    assert!(texts.contains(&"Conversa nova: prazo"), "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("editou um arquivo: b.txt"))
+    );
+
+    ultron_app::commands::invoke(&app, "revoke_grants", json!({}))
+        .await
+        .unwrap();
+    assert!(app.grants().is_empty());
+}

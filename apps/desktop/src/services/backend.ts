@@ -37,6 +37,29 @@ export interface AppStatusDto {
   mcpServers?: McpServerDto[];
 }
 
+export interface GrantDto {
+  sessionId: string;
+  providerId: string;
+  tool: string;
+  until: string;
+  untilLabel: string;
+}
+
+export interface TimelineEntryDto {
+  time: string;
+  kind: string;
+  provider: string | null;
+  text: string;
+  sessionId: string;
+}
+
+export interface TimelineDto {
+  date: string;
+  dateLabel: string;
+  counts: { conversations: number; actions: number; approvals: number; denied: number; autoApproved: number };
+  entries: TimelineEntryDto[];
+}
+
 export interface AgendaItemDto {
   id: string;
   shortId: string;
@@ -91,6 +114,8 @@ export interface ApprovalDto {
   input: Record<string, unknown>;
   callHash: string;
   reason: string;
+  /** Aceita aprovação com prazo (ausente em Cores antigos). */
+  grantable?: boolean;
 }
 
 export interface AuditDto {

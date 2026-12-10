@@ -1,17 +1,42 @@
 //! `ApprovalGate` ligada à interface: o turno espera aqui até o humano
 //! clicar em aprovar ou negar no modal.
+//!
+//! **Aprovação com prazo**: o humano pode aprovar uma ferramenta por um
+//! tempo (`GRANT_MINUTES`) naquela conversa; as chamadas seguintes passam
+//! sem perguntar até o prazo acabar ou ele revogar. Só vale para
+//! ferramentas marcadas como concedíveis (`set_grantable`): nunca para as de
+//! efeito externo (enviar, clicar em outra janela, desligar, MCPs externos)
+//! nem para o terminal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 use ultron_core::{ApprovalGate, ApprovalRequest, ApprovalResponse};
 use uuid::Uuid;
 
+/// Quanto dura uma aprovação com prazo.
+pub const GRANT_MINUTES: i64 = 15;
+/// Limite de prazo pedido pela interface.
+const MAX_GRANT_MINUTES: i64 = 60;
+
+/// Aprovação com prazo em vigor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub session_id: Uuid,
+    pub provider_id: String,
+    pub tool: String,
+    pub until: DateTime<Utc>,
+}
+
 #[derive(Debug, Default)]
 pub struct UiApprovalGate {
     pending: Mutex<HashMap<Uuid, (ApprovalRequest, oneshot::Sender<ApprovalResponse>)>>,
+    grantable: Mutex<HashSet<String>>,
+    grants: Mutex<Vec<Grant>>,
 }
 
 impl UiApprovalGate {
@@ -30,12 +55,62 @@ impl UiApprovalGate {
         out
     }
 
+    /// Ferramentas que aceitam aprovação com prazo (substitui a lista).
+    pub fn set_grantable(&self, tools: impl IntoIterator<Item = String>) {
+        *self.grantable.lock().unwrap_or_else(|e| e.into_inner()) = tools.into_iter().collect();
+    }
+
+    pub fn is_grantable(&self, tool: &str) -> bool {
+        self.grantable
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(tool)
+    }
+
+    fn lock_grants(&self) -> std::sync::MutexGuard<'_, Vec<Grant>> {
+        let mut grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Utc::now();
+        grants.retain(|g| g.until > now);
+        grants
+    }
+
+    /// Aprovações com prazo em vigor.
+    pub fn grants(&self) -> Vec<Grant> {
+        self.lock_grants().clone()
+    }
+
+    /// Revoga todas as aprovações com prazo.
+    pub fn revoke_grants(&self) {
+        self.lock_grants().clear();
+    }
+
     /// Resolve um pedido. Devolve `false` se ele não existe (já resolvido,
     /// expirado ou id errado): nada é aprovado por engano.
     pub fn resolve(&self, approval_id: Uuid, approved: bool) -> bool {
-        let Some((_, tx)) = self.lock().remove(&approval_id) else {
+        self.resolve_for(approval_id, approved, None)
+    }
+
+    /// Como `resolve`; aprovado com `minutes`, a ferramenta fica aprovada
+    /// nesta conversa por esse tempo, se ela aceitar prazo.
+    pub fn resolve_for(&self, approval_id: Uuid, approved: bool, minutes: Option<i64>) -> bool {
+        let Some((request, tx)) = self.lock().remove(&approval_id) else {
             return false;
         };
+        if approved
+            && let Some(minutes) = minutes
+            && minutes > 0
+            && self.is_grantable(&request.tool)
+        {
+            let until = Utc::now() + ChronoDuration::minutes(minutes.min(MAX_GRANT_MINUTES));
+            let mut grants = self.lock_grants();
+            grants.retain(|g| !(g.session_id == request.session_id && g.tool == request.tool));
+            grants.push(Grant {
+                session_id: request.session_id,
+                provider_id: request.provider_id.clone(),
+                tool: request.tool.clone(),
+                until,
+            });
+        }
         let response = if approved {
             ApprovalResponse::Approved
         } else {
@@ -74,6 +149,20 @@ impl ApprovalGate for UiApprovalGate {
         self.lock().insert(id, (request, tx));
         let _cleanup = Cleanup { gate: self, id };
         rx.await.unwrap_or(ApprovalResponse::Denied)
+    }
+
+    fn standing_approval(&self, request: &ApprovalRequest) -> bool {
+        // Confere de novo se a ferramenta aceita prazo: a lista pode ter
+        // mudado depois da concessão.
+        self.is_grantable(&request.tool)
+            && self
+                .lock_grants()
+                .iter()
+                .any(|g| g.session_id == request.session_id && g.tool == request.tool)
+    }
+
+    fn grantable(&self, request: &ApprovalRequest) -> bool {
+        self.is_grantable(&request.tool)
     }
 }
 
@@ -114,6 +203,42 @@ mod tests {
             !gate.resolve(Uuid::from_u128(1), true),
             "não resolve duas vezes"
         );
+    }
+
+    #[tokio::test]
+    async fn timed_grant_covers_the_same_tool_in_the_same_conversation_only() {
+        let gate = Arc::new(UiApprovalGate::new());
+        gate.set_grantable([String::from("write_file")]);
+        let g = gate.clone();
+        let task = tokio::spawn(async move { g.request(req(1)).await });
+        while gate.pending().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(gate.resolve_for(Uuid::from_u128(1), true, Some(GRANT_MINUTES)));
+        assert_eq!(task.await.unwrap(), ApprovalResponse::Approved);
+        assert!(gate.standing_approval(&req(2)));
+        let mut other_session = req(3);
+        other_session.session_id = Uuid::from_u128(7);
+        assert!(!gate.standing_approval(&other_session));
+        let mut other_tool = req(4);
+        other_tool.tool = "type_text".into();
+        assert!(!gate.standing_approval(&other_tool));
+        gate.revoke_grants();
+        assert!(!gate.standing_approval(&req(5)));
+    }
+
+    #[tokio::test]
+    async fn tools_without_grant_never_get_one() {
+        let gate = Arc::new(UiApprovalGate::new());
+        let g = gate.clone();
+        let task = tokio::spawn(async move { g.request(req(1)).await });
+        while gate.pending().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(gate.resolve_for(Uuid::from_u128(1), true, Some(GRANT_MINUTES)));
+        assert_eq!(task.await.unwrap(), ApprovalResponse::Approved);
+        assert!(gate.grants().is_empty());
+        assert!(!gate.standing_approval(&req(2)));
     }
 
     #[tokio::test]

@@ -20,6 +20,7 @@ pub mod memory;
 mod process;
 pub mod recall;
 pub mod scope;
+pub mod timeline;
 pub mod tools;
 pub mod voice;
 
@@ -27,5 +28,5 @@ pub use app::{
     AppError, EVENT_REMINDER, EVENT_TASK_DONE, EVENT_TASK_STARTED, NATIVE_ID, PERSONA, UltronApp,
     claude_tool_rules, parse_profile, which,
 };
-pub use approvals::UiApprovalGate;
+pub use approvals::{GRANT_MINUTES, UiApprovalGate};
 pub use config::AppConfig;

@@ -1,6 +1,6 @@
 import type { NewAgendaItem } from '../components/AgendaPanel';
 import type { NewMcpServer } from '../components/McpServersPanel';
-import type { AgendaItemDto, AppStatusDto } from '../services/backend';
+import type { AgendaItemDto, AppStatusDto, GrantDto, TimelineDto } from '../services/backend';
 import type {
   ActiveView,
   AuditEvent,
@@ -43,6 +43,13 @@ export interface UltronStore {
   agenda: AgendaItemDto[];
   addAgendaItem: (item: NewAgendaItem) => Promise<boolean>;
   cancelAgendaItem: (id: string) => void;
+  /** Linha do tempo de um dia; `null` antes de carregar ou no modo demonstração. */
+  timeline: TimelineDto | null;
+  timelineDaysAgo: number;
+  refreshTimeline: (daysAgo?: number) => void;
+  /** Aprovações com prazo em vigor. */
+  grants: GrantDto[];
+  revokeGrants: () => void;
 
   providers: ProviderInfo[];
   coreState: CoreState;
@@ -69,7 +76,8 @@ export interface UltronStore {
   /** `false` quando o envio é recusado (ex.: aprovação pendente). */
   sendMessage: (text: string) => boolean;
   clearActiveMessages: () => void;
-  resolveApproval: (approved: boolean, approvalId?: string) => void;
+  /** `grantMinutes`: aprova a mesma ferramenta nesta conversa por um tempo. */
+  resolveApproval: (approved: boolean, approvalId?: string, grantMinutes?: number) => void;
   togglePushToTalk: () => void;
   /** Conversa contínua: ouve, responde falando e volta a ouvir sozinho. */
   conversationMode: boolean;

@@ -48,6 +48,7 @@ class FakeBackend implements Backend {
   pendingTurn: ((reply: { reply: string }) => void) | null = null;
   st = status();
   agenda: Array<Record<string, unknown>> = [];
+  grants: Array<Record<string, unknown>> = [];
 
   async invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
     this.calls.push({ command, args });
@@ -109,6 +110,26 @@ class FakeBackend implements Backend {
         }
         case 'agenda':
           return this.agenda;
+        case 'timeline':
+          return {
+            date: '2026-12-10',
+            dateLabel: 'quinta-feira 10/12/2026',
+            counts: { conversations: 1, actions: 2, approvals: 1, denied: 0, autoApproved: 1 },
+            entries: [
+              { time: '09:12', kind: 'conversation', provider: null, text: 'Conversa nova: Backup', sessionId: SESSION },
+              { time: '09:13', kind: 'action', provider: 'native-engine', text: 'editou um arquivo: a.txt', sessionId: SESSION },
+            ],
+          };
+        case 'grants':
+          return this.grants;
+        case 'revoke_grants':
+          this.grants = [];
+          return [];
+        case 'resolve_approval':
+          if (args.grantMinutes) {
+            this.grants = [{ sessionId: SESSION, providerId: 'native-engine', tool: 'write_file', until: '', untilLabel: '10:30' }];
+          }
+          return true;
         case 'add_agenda_item': {
           const item = {
             id: `id-${this.agenda.length + 1}`,
@@ -362,6 +383,51 @@ describe('Ultron ligado ao Core', () => {
 
     act(() => backend.emit({ kind: 'agenda.reminder', payload: { text: 'tomar água' } }));
     expect(await screen.findByTestId('notice')).toHaveTextContent('Lembrete: tomar água');
+  });
+
+  it('aprova por um tempo e mostra o dia na aba Hoje', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+    act(() =>
+      backend.emit({
+        kind: 'approval.requested',
+        sessionId: SESSION,
+        payload: {
+          approval_id: 'a1',
+          session_id: SESSION,
+          provider_id: 'native-engine',
+          tool: 'write_file',
+          reason: 'escrever',
+          input: { path: 'a.txt' },
+          call_hash: 'h',
+          grantable: true,
+        },
+      }),
+    );
+    await user.click(await screen.findByRole('button', { name: 'Aprovar por 15 min' }));
+    expect(
+      backend.calls.find((c) => c.command === 'resolve_approval' && c.args.grantMinutes === 15),
+    ).toBeTruthy();
+
+    // Ação com efeito externo: o modal não oferece prazo.
+    act(() =>
+      backend.emit({
+        kind: 'approval.requested',
+        sessionId: SESSION,
+        payload: { approval_id: 'a2', session_id: SESSION, tool: 'type_text', grantable: false },
+      }),
+    );
+    await screen.findByRole('button', { name: 'Aprovar Esta Chamada' });
+    expect(screen.queryByRole('button', { name: 'Aprovar por 15 min' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Negar Execução' }));
+
+    await user.click(screen.getByRole('button', { name: 'Hoje' }));
+    expect(await screen.findByText('editou um arquivo: a.txt')).toBeInTheDocument();
+    expect(screen.getByTestId('timeline-counts')).toHaveTextContent('1 pelo prazo');
+    await waitFor(() => expect(screen.getByTestId('grants')).toHaveTextContent('write_file até 10:30'));
+    await user.click(screen.getByRole('button', { name: 'Revogar' }));
+    await waitFor(() => expect(screen.queryByTestId('grants')).toBeNull());
   });
 
   it('mostra auditoria real e o estado vazio do grafo sem vault', async () => {

@@ -42,6 +42,13 @@ pub struct Utterance {
     pub text: String,
 }
 
+/// Nota gravada pela memória automática.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSummary {
+    pub path: String,
+    pub title: String,
+}
+
 /// Modelo usado para resumir (o mesmo do motor Nativo).
 #[derive(Debug, Clone)]
 pub struct Summarizer {
@@ -130,7 +137,7 @@ impl ConversationMemory {
         session_id: Uuid,
         origin: &str,
         utterances: &[Utterance],
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<SavedSummary>, String> {
         let talk: Vec<&Utterance> = utterances
             .iter()
             .filter(|u| !u.text.trim().is_empty() && (u.role == "user" || u.role == "assistant"))
@@ -175,7 +182,7 @@ impl ConversationMemory {
         if let Some(memo) = self.lock().get_mut(&session_id) {
             memo.covered = talk.len();
         }
-        Ok(Some(rel))
+        Ok(Some(SavedSummary { path: rel, title }))
     }
 
     async fn ask_model(&self, talk: &[&Utterance]) -> Option<(String, String)> {

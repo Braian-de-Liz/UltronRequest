@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type {
   AgendaItemDto,
+  GrantDto,
+  TimelineDto,
   ApprovalDto,
   AppStatusDto,
   AuditDto,
@@ -63,6 +65,7 @@ function toApproval(a: ApprovalDto): PendingApproval {
     reason: a.reason,
     input: a.input ?? {},
     callHash: a.callHash,
+    grantable: a.grantable === true,
   };
 }
 
@@ -79,6 +82,7 @@ function approvalFromEvent(p: Record<string, unknown>): PendingApproval | null {
     reason: String(p.reason ?? ''),
     input: (p.input as Record<string, unknown>) ?? {},
     callHash: String(p.call_hash ?? ''),
+    grantable: p.grantable === true,
   };
 }
 
@@ -224,6 +228,9 @@ export function useCoreStore(backend: Backend): UltronStore {
   const [profile, setProfileState] = useState<AutonomyProfile>('assisted');
   const [notice, setNotice] = useState<string | null>(null);
   const [agenda, setAgenda] = useState<AgendaItemDto[]>([]);
+  const [timeline, setTimeline] = useState<TimelineDto | null>(null);
+  const [timelineDaysAgo, setTimelineDaysAgo] = useState(0);
+  const [grants, setGrants] = useState<GrantDto[]>([]);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [speakReplies, setSpeakReplies] = useState(true);
   const [conversationMode, setConversationMode] = useState(false);
@@ -592,15 +599,49 @@ export function useCoreStore(backend: Backend): UltronStore {
     void backend.invoke('cancel_turn', { sessionId, providerId: activeProvider }).catch(fail);
   }, [activeProvider, backend, fail]);
 
+  const refreshGrants = useCallback(() => {
+    backend
+      .invoke<GrantDto[] | null>('grants')
+      .then((list) => setGrants(list ?? []))
+      .catch(() => {});
+  }, [backend]);
+
   const resolveApproval = useCallback(
-    (approved: boolean, approvalId?: string) => {
+    (approved: boolean, approvalId?: string, grantMinutes?: number) => {
       const target = approvalId ?? approvals[0]?.id;
       if (!target) return;
       setApprovals((prev) => prev.filter((a) => a.id !== target));
-      void backend.invoke('resolve_approval', { approvalId: target, approved }).catch(fail);
+      const args: Record<string, unknown> = { approvalId: target, approved };
+      if (approved && grantMinutes) args.grantMinutes = grantMinutes;
+      backend
+        .invoke('resolve_approval', args)
+        .then(() => {
+          if (grantMinutes) refreshGrants();
+        })
+        .catch(fail);
     },
-    [approvals, backend, fail],
+    [approvals, backend, fail, refreshGrants],
   );
+
+  const refreshTimeline = useCallback(
+    (daysAgo?: number) => {
+      const day = daysAgo ?? timelineDaysAgo;
+      setTimelineDaysAgo(day);
+      backend
+        .invoke<TimelineDto | null>('timeline', { daysAgo: day })
+        .then((t) => setTimeline(t))
+        .catch(fail);
+      refreshGrants();
+    },
+    [backend, fail, refreshGrants, timelineDaysAgo],
+  );
+
+  const revokeGrants = useCallback(() => {
+    backend
+      .invoke<GrantDto[] | null>('revoke_grants')
+      .then((list) => setGrants(list ?? []))
+      .catch(fail);
+  }, [backend, fail]);
 
   const setProfile = useCallback(
     (next: AutonomyProfile) => {
@@ -903,6 +944,11 @@ export function useCoreStore(backend: Backend): UltronStore {
     agenda,
     addAgendaItem,
     cancelAgendaItem,
+    timeline,
+    timelineDaysAgo,
+    refreshTimeline,
+    grants,
+    revokeGrants,
     graph,
     refreshAudit,
     refreshGraph,

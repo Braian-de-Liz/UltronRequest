@@ -22,7 +22,7 @@ export type ProviderId = 'claude-code' | 'kiro-acp' | 'antigravity-acp' | 'nativ
  */
 export type VoiceState = 'idle' | 'listening' | 'recording' | 'transcribing' | 'speaking';
 
-export type ActiveView = 'hud' | 'graph' | 'monitor';
+export type ActiveView = 'hud' | 'today' | 'graph' | 'monitor';
 
 export interface ProviderInfo {
   id: ProviderId;
@@ -74,6 +74,8 @@ export interface PendingApproval {
   reason: string;
   input: Record<string, unknown>;
   callHash: string;
+  /** Aceita "aprovar por um tempo" (ação sem efeito externo). */
+  grantable?: boolean;
 }
 
 export interface KnowledgeNode {

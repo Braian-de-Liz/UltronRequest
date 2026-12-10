@@ -10,9 +10,20 @@ interface ApprovalModalProps {
   queued?: number;
   onApprove: (approvalId: string) => void;
   onDeny: (approvalId: string) => void;
+  /** Aprova a mesma ferramenta nesta conversa por um tempo. */
+  onApproveFor?: (approvalId: string, minutes: number) => void;
 }
 
-export function ApprovalModal({ approval, queued = 1, onApprove, onDeny }: ApprovalModalProps) {
+/** Prazo oferecido no modal. */
+export const GRANT_MINUTES = 15;
+
+export function ApprovalModal({
+  approval,
+  queued = 1,
+  onApprove,
+  onDeny,
+  onApproveFor,
+}: ApprovalModalProps) {
   const modalRef = useRef<HTMLDivElement | null>(null);
   const denyRef = useRef<HTMLButtonElement | null>(null);
   const approvalId = approval?.id;
@@ -110,6 +121,16 @@ export function ApprovalModal({ approval, queued = 1, onApprove, onDeny }: Appro
           >
             Negar Execução
           </button>
+          {approval.grantable && onApproveFor && (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              title={`As próximas chamadas de ${approval.tool} nesta conversa passam sem perguntar por ${GRANT_MINUTES} minutos`}
+              onClick={() => onApproveFor(approval.id, GRANT_MINUTES)}
+            >
+              Aprovar por {GRANT_MINUTES} min
+            </button>
+          )}
           <button
             type="button"
             className="btn btn--primary"

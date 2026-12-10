@@ -31,7 +31,7 @@ use crate::approval_server::{ApprovalServer, start_approval_server};
 use crate::approvals::UiApprovalGate;
 use crate::config::{AppConfig, McpServerSettings, NativeApi};
 use crate::dto::{
-    AgendaItemDto, AppStatus, ApprovalDto, AuditDto, FoldersDto, GraphDto, GraphEdgeDto,
+    AgendaItemDto, AppStatus, ApprovalDto, AuditDto, FoldersDto, GrantDto, GraphDto, GraphEdgeDto,
     GraphNodeDto, McpServerDto, MessageDto, ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent,
     VaultStatus, VoiceStatus,
 };
@@ -42,6 +42,7 @@ use crate::memory::{
     write_private,
 };
 use crate::recall::{ConversationMemory, Summarizer, Utterance};
+use crate::timeline::{EVENT_MEMORY_SAVED, TimelineDto};
 use crate::tools::AppTools;
 use crate::voice::{CommandStt, CommandTts, decode_wav, detect_tts, speak_blocking};
 
@@ -198,6 +199,17 @@ fn has_executable_ext(path: &Path, exts: &[String]) -> bool {
 
 /// Regras da política para as ferramentas do Claude Code, aplicadas pelo
 /// `ultron-hook` antes de cada uso.
+/// Ferramentas que aceitam aprovação com prazo: as que pedem aprovação mas
+/// não têm efeito externo. O terminal fica de fora (um comando pode fazer
+/// qualquer coisa), e regras por prefixo também.
+pub fn grantable_tools<'a>(rules: impl IntoIterator<Item = &'a ToolRule>) -> Vec<String> {
+    rules
+        .into_iter()
+        .filter(|r| !r.external_effect && !r.tool.ends_with('*') && r.tool != "Bash")
+        .map(|r| r.tool.clone())
+        .collect()
+}
+
 pub fn claude_tool_rules() -> Vec<ToolRule> {
     let rule = |tool: &str, risk: RiskLevel, external_effect: bool| ToolRule {
         tool: tool.to_owned(),
@@ -380,6 +392,9 @@ impl UltronApp {
         }
         app_tools = app_tools.with_external(external.clone());
         let tool_rules = app_tools.rules();
+        approvals.set_grantable(grantable_tools(
+            tool_rules.iter().chain(claude_tool_rules().iter()),
+        ));
 
         // Gateway: cada chamada de agente externo às ferramentas do Ultron
         // passa pela política do Ultron e pelo modal de aprovação.
@@ -874,15 +889,37 @@ impl UltronApp {
         });
     }
 
-    fn publish(&self, kind: &str, correlation: Uuid, payload: Value) {
-        self.inner.core.events().publish(ultron_events::Event::new(
+    /// Grava e publica um evento do app (agenda, memória): aparece na
+    /// interface, na auditoria e na linha do tempo.
+    async fn publish(&self, kind: &str, correlation: Uuid, payload: Value) {
+        let event = ultron_events::Event::new(
             Uuid::new_v4(),
             kind,
             Utc::now(),
             correlation,
             ultron_events::EventSource::System,
             payload,
-        ));
+        );
+        if let Err(err) = self.inner.core.store().append_event(event.clone()).await {
+            tracing::warn!(error = %err, "evento não gravado");
+        }
+        self.inner.core.events().publish(event);
+    }
+
+    /// O que o Ultron fez num dia (`days_ago` = 0 é hoje).
+    pub async fn timeline(&self, days_ago: u32) -> Result<TimelineDto, AppError> {
+        let day = chrono::Local::now().date_naive() - chrono::Duration::days(i64::from(days_ago));
+        let events: Vec<ultron_events::Event> = self
+            .inner
+            .core
+            .store()
+            .list_events()
+            .await
+            .map_err(CoreError::from)?
+            .into_iter()
+            .map(|s| s.event)
+            .collect();
+        Ok(crate::timeline::build(&events, day))
     }
 
     /// Dispara um item da agenda.
@@ -895,14 +932,14 @@ impl UltronApp {
         });
         if item.kind == AgendaKind::Reminder {
             tracing::info!(text = %item.text, "agenda: lembrete");
-            self.publish(EVENT_REMINDER, item.id, base);
+            self.publish(EVENT_REMINDER, item.id, base).await;
             return;
         }
         let Some(provider) = self.task_provider() else {
             let mut payload = base;
             payload["ok"] = json!(false);
             payload["reply"] = json!("nenhum cérebro disponível para rodar a tarefa");
-            self.publish(EVENT_TASK_DONE, item.id, payload);
+            self.publish(EVENT_TASK_DONE, item.id, payload).await;
             return;
         };
         let title: String = format!("⏰ {}", item.text.chars().take(60).collect::<String>());
@@ -912,14 +949,15 @@ impl UltronApp {
                 let mut payload = base;
                 payload["ok"] = json!(false);
                 payload["reply"] = json!(err.to_string());
-                self.publish(EVENT_TASK_DONE, item.id, payload);
+                self.publish(EVENT_TASK_DONE, item.id, payload).await;
                 return;
             }
         };
         let mut payload = base;
         payload["sessionId"] = json!(session.id);
         payload["providerId"] = json!(provider);
-        self.publish(EVENT_TASK_STARTED, item.id, payload.clone());
+        self.publish(EVENT_TASK_STARTED, item.id, payload.clone())
+            .await;
         let prompt = format!(
             "[Tarefa agendada pelo usuário, rodando agora sem ele necessariamente olhando. \
              Faça o pedido e termine com um resumo curto do resultado.]\n\n{}",
@@ -932,7 +970,7 @@ impl UltronApp {
         };
         payload["ok"] = json!(ok);
         payload["reply"] = json!(reply.chars().take(600).collect::<String>());
-        self.publish(EVENT_TASK_DONE, item.id, payload);
+        self.publish(EVENT_TASK_DONE, item.id, payload).await;
     }
 
     /// Quem roda as tarefas: o Nativo, senão o primeiro agente disponível.
@@ -1306,7 +1344,15 @@ impl UltronApp {
                 }
             };
             match memory.summarize(session_id, &origin, &utterances).await {
-                Ok(Some(note)) => tracing::info!(%note, "memória: conversa resumida"),
+                Ok(Some(saved)) => {
+                    tracing::info!(note = %saved.path, "memória: conversa resumida");
+                    app.publish(
+                        EVENT_MEMORY_SAVED,
+                        session_id,
+                        json!({ "note": saved.path, "title": saved.title }),
+                    )
+                    .await;
+                }
                 Ok(None) => {}
                 Err(err) => tracing::warn!(error = %err, "memória: falha ao gravar o resumo"),
             }
@@ -1340,12 +1386,49 @@ impl UltronApp {
             .approvals
             .pending()
             .into_iter()
-            .map(ApprovalDto::from)
+            .map(|r| {
+                let grantable = self.inner.approvals.is_grantable(&r.tool);
+                ApprovalDto {
+                    grantable,
+                    ..ApprovalDto::from(r)
+                }
+            })
             .collect()
     }
 
     pub fn resolve_approval(&self, approval_id: Uuid, approved: bool) -> bool {
         self.inner.approvals.resolve(approval_id, approved)
+    }
+
+    /// Aprova com prazo: a mesma ferramenta, nesta conversa, passa sem
+    /// perguntar por `minutes` (só nas que aceitam prazo).
+    pub fn resolve_approval_for(&self, approval_id: Uuid, approved: bool, minutes: i64) -> bool {
+        self.inner
+            .approvals
+            .resolve_for(approval_id, approved, Some(minutes))
+    }
+
+    pub fn grants(&self) -> Vec<GrantDto> {
+        self.inner
+            .approvals
+            .grants()
+            .into_iter()
+            .map(|g| GrantDto {
+                session_id: g.session_id,
+                provider_id: g.provider_id,
+                tool: g.tool,
+                until: g.until.to_rfc3339(),
+                until_label: g
+                    .until
+                    .with_timezone(&chrono::Local)
+                    .format("%H:%M")
+                    .to_string(),
+            })
+            .collect()
+    }
+
+    pub fn revoke_grants(&self) {
+        self.inner.approvals.revoke_grants();
     }
 
     /// Eventos do Core para a interface (texto em streaming, ferramentas,

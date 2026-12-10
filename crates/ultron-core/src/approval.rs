@@ -47,6 +47,18 @@ impl ApprovalResponse {
 pub trait ApprovalGate: Send + Sync + std::fmt::Debug {
     /// Aguarda a decisão do humano para esta chamada.
     async fn request(&self, request: ApprovalRequest) -> ApprovalResponse;
+
+    /// O humano já aprovou esta ferramenta por um tempo (aprovação com
+    /// prazo): a chamada passa sem perguntar de novo. Padrão: nunca.
+    fn standing_approval(&self, _request: &ApprovalRequest) -> bool {
+        false
+    }
+
+    /// Esta ferramenta aceita aprovação com prazo (a interface oferece
+    /// "aprovar por um tempo"). Padrão: não.
+    fn grantable(&self, _request: &ApprovalRequest) -> bool {
+        false
+    }
 }
 
 /// Porta padrão: sem ninguém para perguntar, nega (fail-closed).

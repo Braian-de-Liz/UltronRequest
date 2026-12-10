@@ -567,14 +567,52 @@ impl<A: AuditSink> NativeEngine<A> {
             call_hash: request.call_hash(),
             reason: reason.to_owned(),
         };
-        self.record_provider_event(
-            session_id,
-            cause,
-            types::APPROVAL_REQUESTED,
-            serde_json::to_value(&approval).unwrap_or(Value::Null),
-        )
-        .await?;
+        let approval_id = approval.approval_id;
+        let response = if self.approvals.standing_approval(&approval) {
+            self.record_provider_event(
+                session_id,
+                cause,
+                types::APPROVAL_AUTO,
+                serde_json::to_value(&approval).unwrap_or(Value::Null),
+            )
+            .await?;
+            ApprovalResponse::Approved
+        } else {
+            let mut payload = serde_json::to_value(&approval).unwrap_or(Value::Null);
+            payload["grantable"] = json!(self.approvals.grantable(&approval));
+            self.record_provider_event(session_id, cause, types::APPROVAL_REQUESTED, payload)
+                .await?;
+            self.wait_approval(session_id, cause, approval, cancel)
+                .await?
+        };
 
+        Ok(match response {
+            ApprovalResponse::Approved => {
+                let now = self.core.ports().clock.now();
+                let mut policy = self.policy.lock().unwrap_or_else(|e| e.into_inner());
+                match policy.grant_pending_approval(
+                    request,
+                    approval_id,
+                    now,
+                    chrono::Duration::minutes(5),
+                ) {
+                    Some(_) => policy.decide(request, now),
+                    None => PolicyDecision::deny("aprovação não corresponde à chamada pendente"),
+                }
+            }
+            ApprovalResponse::Denied => PolicyDecision::deny("negado pelo usuário"),
+            ApprovalResponse::TimedOut => PolicyDecision::deny("aprovação expirou sem resposta"),
+        })
+    }
+
+    /// Espera a decisão do humano (ou o cancelamento do turno).
+    async fn wait_approval(
+        &self,
+        session_id: Uuid,
+        cause: Uuid,
+        approval: ApprovalRequest,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Result<ApprovalResponse, NativeError> {
         let approval_id = approval.approval_id;
         let response = tokio::select! {
             biased;
@@ -602,24 +640,7 @@ impl<A: AuditSink> NativeEngine<A> {
             json!({ "approval_id": approval_id, "response": response.as_str() }),
         )
         .await?;
-
-        Ok(match response {
-            ApprovalResponse::Approved => {
-                let now = self.core.ports().clock.now();
-                let mut policy = self.policy.lock().unwrap_or_else(|e| e.into_inner());
-                match policy.grant_pending_approval(
-                    request,
-                    approval_id,
-                    now,
-                    chrono::Duration::minutes(5),
-                ) {
-                    Some(_) => policy.decide(request, now),
-                    None => PolicyDecision::deny("aprovação não corresponde à chamada pendente"),
-                }
-            }
-            ApprovalResponse::Denied => PolicyDecision::deny("negado pelo usuário"),
-            ApprovalResponse::TimedOut => PolicyDecision::deny("aprovação expirou sem resposta"),
-        })
+        Ok(response)
     }
 
     async fn persist_interrupted(

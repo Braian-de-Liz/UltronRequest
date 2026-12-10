@@ -18,6 +18,7 @@ import { AgentMonitorPanel } from './components/AgentMonitorPanel';
 import { ApprovalModal } from './components/ApprovalModal';
 import { FoldersPanel } from './components/FoldersPanel';
 import { AgendaPanel } from './components/AgendaPanel';
+import { TimelinePanel } from './components/TimelinePanel';
 import { McpServersPanel } from './components/McpServersPanel';
 import { KnowledgeGraph3D } from './components/KnowledgeGraph3D';
 import { ParticleModel } from './components/ParticleModel';
@@ -40,6 +41,7 @@ const CORE_PROMPTS = [
 
 const VIEWS: Array<{ id: ActiveView; label: string }> = [
   { id: 'hud', label: 'Núcleo' },
+  { id: 'today', label: 'Hoje' },
   { id: 'graph', label: 'Grafo' },
   { id: 'monitor', label: 'Auditoria' },
 ];
@@ -65,11 +67,12 @@ export function App() {
   }, [store.activeMessages.length, store.activeMessages.at(-1)?.text.length]);
 
   // Auditoria e grafo são lidos do Core quando a aba abre.
-  const { activeView, refreshAudit, refreshGraph } = store;
+  const { activeView, refreshAudit, refreshGraph, refreshTimeline } = store;
   useEffect(() => {
     if (activeView === 'monitor') refreshAudit();
     if (activeView === 'graph') refreshGraph();
-  }, [activeView, refreshAudit, refreshGraph]);
+    if (activeView === 'today') refreshTimeline(0);
+  }, [activeView]);
 
   useEffect(() => {
     if (!menu) return;
@@ -360,6 +363,22 @@ export function App() {
 
           {store.activeView === 'monitor' && <AgentMonitorPanel events={store.auditEvents} />}
 
+          {store.activeView === 'today' &&
+            (isCore ? (
+              <TimelinePanel
+                timeline={store.timeline}
+                daysAgo={store.timelineDaysAgo}
+                onDay={store.refreshTimeline}
+                grants={store.grants}
+                onRevokeGrants={store.revokeGrants}
+              />
+            ) : (
+              <div className="empty-state">
+                <p className="empty-title">Linha do tempo</p>
+                <p>Ligue o Ultron ao Core para ver o que ele fez no dia.</p>
+              </div>
+            ))}
+
           {store.activeView === 'hud' && (
             <div className="core-view">
               <ParticleModel
@@ -521,6 +540,7 @@ export function App() {
         approval={store.pendingApproval}
         queued={store.queuedApprovals}
         onApprove={(id) => store.resolveApproval(true, id)}
+        onApproveFor={(id, minutes) => store.resolveApproval(true, id, minutes)}
         onDeny={(id) => store.resolveApproval(false, id)}
       />
     </div>

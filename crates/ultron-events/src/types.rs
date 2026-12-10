@@ -35,3 +35,5 @@ pub const HOOK_STOP: &str = "hook.stop";
 
 pub const APPROVAL_REQUESTED: &str = "approval.requested";
 pub const APPROVAL_RESOLVED: &str = "approval.resolved";
+/// Aprovada sozinha por uma aprovação com prazo que o usuário deu.
+pub const APPROVAL_AUTO: &str = "approval.auto_approved";

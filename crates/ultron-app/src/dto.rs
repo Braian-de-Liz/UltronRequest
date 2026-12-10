@@ -146,6 +146,9 @@ pub struct ApprovalDto {
     pub input: Value,
     pub call_hash: String,
     pub reason: String,
+    /// Aceita aprovação com prazo (sem efeito externo).
+    #[serde(default)]
+    pub grantable: bool,
 }
 
 impl From<ApprovalRequest> for ApprovalDto {
@@ -158,6 +161,7 @@ impl From<ApprovalRequest> for ApprovalDto {
             input: r.input,
             call_hash: r.call_hash,
             reason: r.reason,
+            grantable: false,
         }
     }
 }
@@ -235,6 +239,17 @@ pub struct GraphDto {
 pub struct SpeechDto {
     pub sentences: usize,
     pub interrupted: bool,
+}
+
+/// Aprovação com prazo em vigor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantDto {
+    pub session_id: Uuid,
+    pub provider_id: String,
+    pub tool: String,
+    pub until: String,
+    pub until_label: String,
 }
 
 /// Item da agenda para a interface.

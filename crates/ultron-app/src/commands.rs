@@ -24,6 +24,9 @@ pub const COMMANDS: &[&str] = &[
     "add_mcp_server",
     "remove_mcp_server",
     "agenda",
+    "grants",
+    "revoke_grants",
+    "timeline",
     "add_agenda_item",
     "cancel_agenda_item",
     "audit_log",
@@ -79,7 +82,25 @@ pub async fn invoke(app: &UltronApp, command: &str, args: Value) -> Result<Value
         "resolve_approval" => {
             let id: Uuid = arg(&args, "approvalId")?;
             let approved: bool = arg(&args, "approved")?;
-            Ok(json!(app.resolve_approval(id, approved)))
+            Ok(json!(
+                match args.get("grantMinutes").and_then(Value::as_i64) {
+                    Some(minutes) => app.resolve_approval_for(id, approved, minutes),
+                    None => app.resolve_approval(id, approved),
+                }
+            ))
+        }
+        "grants" => to_value(app.grants()),
+        "timeline" => {
+            let days_ago = args
+                .get("daysAgo")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(365);
+            to_value(app.timeline(days_ago as u32).await.map_err(e)?)
+        }
+        "revoke_grants" => {
+            app.revoke_grants();
+            to_value(app.grants())
         }
         "set_profile" => {
             let text: String = arg(&args, "profile")?;
