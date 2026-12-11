@@ -37,6 +37,7 @@ pub const LIST_PROCESSES: &str = "list_processes";
 pub const LIST_WINDOWS: &str = "list_windows";
 pub const FOCUS_WINDOW: &str = "focus_window";
 pub const LAUNCH_APP: &str = "launch_app";
+pub const OPEN_APP: &str = "open_app";
 pub const TYPE_TEXT: &str = "type_text";
 pub const CLICK_ELEMENT: &str = "click_element";
 pub const PRESS_KEYS: &str = "press_keys";
@@ -86,8 +87,10 @@ const SKIP_DIRS: [&str; 6] = [
     "__pycache__",
 ];
 
-/// Regras padrão da política para estas ferramentas. Ler é L0; escrever
-/// arquivo e abrir programa pedem aprovação no perfil Assisted.
+/// Regras padrão da política para estas ferramentas. Ler é L0; o que dá
+/// para desfazer (abrir programa pelo nome, escrever arquivo com cópia,
+/// Lixeira) é L1: auditado, sem aprovação. O resto pede aprovação no
+/// perfil Assisted.
 pub fn default_tool_rules() -> Vec<ToolRule> {
     let rule = |tool: &str, risk: RiskLevel, external_effect: bool| ToolRule {
         tool: tool.to_owned(),
@@ -98,12 +101,17 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         rule(READ_FILE, RiskLevel::L0, false),
         rule(LIST_DIR, RiskLevel::L0, false),
         rule(SEARCH_FILES, RiskLevel::L0, false),
-        rule(WRITE_FILE, RiskLevel::L2, false),
+        // Escrita fica sob a raiz do projeto e guarda cópia para desfazer.
+        rule(WRITE_FILE, RiskLevel::L1, false),
         rule(VAULT_SEARCH, RiskLevel::L0, false),
         rule(VAULT_READ, RiskLevel::L0, false),
         rule(LIST_PROCESSES, RiskLevel::L0, false),
         rule(LIST_WINDOWS, RiskLevel::L0, false),
         rule(FOCUS_WINDOW, RiskLevel::L1, false),
+        // Só o nome do programa, sem argumentos nem scripts: abrir não age
+        // em nada. Com argumentos o programa pode ser um interpretador
+        // (`powershell -c ...`), então `launch_app` segue pedindo aprovação.
+        rule(OPEN_APP, RiskLevel::L1, false),
         rule(LAUNCH_APP, RiskLevel::L2, false),
         // Agir em outra janela pode enviar, apagar ou comprar: sempre aprovação.
         rule(TYPE_TEXT, RiskLevel::L2, true),
@@ -128,9 +136,10 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         rule(OPEN_FOLDER, RiskLevel::L1, false),
         // Desligar perde o que não foi salvo: sempre aprovação.
         rule(POWER, RiskLevel::L2, true),
-        // Lixeira e desfazer mexem em arquivos: aprovação (como write_file).
-        rule(TRASH_FILE, RiskLevel::L2, false),
-        rule(UNDO_LAST_CHANGE, RiskLevel::L2, false),
+        // Lixeira e desfazer mexem em arquivos, mas dá para voltar atrás
+        // (restaurar da Lixeira, desfazer de novo): auditado, como write_file.
+        rule(TRASH_FILE, RiskLevel::L1, false),
+        rule(UNDO_LAST_CHANGE, RiskLevel::L1, false),
         // Grava só na pasta do Ultron no vault: auditado, sem aprovação.
         rule(REMEMBER, RiskLevel::L1, false),
         // Agenda: lembrete só avisa; tarefa roda um pedido depois, sem o
@@ -785,6 +794,15 @@ impl AppTools {
                     .map_err(|e| e.to_string())?;
                 Ok(format!("janela em foco: {}", w.title))
             }
+            OPEN_APP => {
+                let app = plain_app_name(str_field(input, "app")?)?;
+                let pid = os.launch_app(app, &[]).map_err(|e| e.to_string())?;
+                Ok(if pid == 0 {
+                    format!("{app} aberto")
+                } else {
+                    format!("{app} iniciado (pid {pid})")
+                })
+            }
             LAUNCH_APP => {
                 let app = str_field(input, "app")?;
                 let args: Vec<String> = input
@@ -918,6 +936,37 @@ fn png_image(shot: &Screenshot) -> LlmImage {
     }
 }
 
+/// Extensões que o Windows executa como script ou instalador ao abrir.
+const SCRIPT_EXTS: [&str; 16] = [
+    "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "msi", "msp",
+    "scr", "reg", "url",
+];
+
+/// Nome de programa aceito por `open_app`: só o nome de algo instalado
+/// (PATH, programas registrados, menu Iniciar). Caminho, script e
+/// instalador ficam de fora: rodariam um arquivo qualquer sem aprovação.
+fn plain_app_name(app: &str) -> Result<&str, String> {
+    let app = app.trim();
+    if app.is_empty() {
+        return Err(String::from("programa vazio"));
+    }
+    if app.contains(['/', '\\', ':']) || app.starts_with('.') {
+        return Err(format!(
+            "{app}: open_app aceita só o nome do programa, não um caminho; use launch_app (pede aprovação)"
+        ));
+    }
+    let ext = Path::new(app)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if ext.is_some_and(|e| SCRIPT_EXTS.contains(&e.as_str())) {
+        return Err(format!(
+            "{app}: scripts e instaladores não abrem por open_app; use launch_app (pede aprovação)"
+        ));
+    }
+    Ok(app)
+}
+
 fn str_field<'a>(input: &'a Value, field: &str) -> Result<&'a str, String> {
     input
         .get(field)
@@ -1002,7 +1051,7 @@ impl AppTools {
             WRITE_FILE => self.write_file(input),
             VAULT_SEARCH => self.vault_search(input),
             VAULT_READ => self.vault_read(input),
-            LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | LAUNCH_APP | TYPE_TEXT
+            LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | OPEN_APP | LAUNCH_APP | TYPE_TEXT
             | CLICK_ELEMENT | PRESS_KEYS => self.os_call(tool, input),
             CLI_LIST | CLI_HELP | CLI_RUN => self.cli_call(tool, input),
             CLIPBOARD_READ | CLIPBOARD_WRITE | SET_VOLUME | SET_BRIGHTNESS | LOCK_SCREEN
@@ -1098,8 +1147,13 @@ impl AppTools {
                 json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }),
             ));
             defs.push(def(
+                OPEN_APP,
+                "Abre um programa pelo nome (ex.: \"spotify\", \"notepad\", \"Calculadora\"), sem argumentos: executável no PATH ou, no Windows, o nome no menu Iniciar. Não pede aprovação. Para passar argumentos use launch_app.",
+                json!({ "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] }),
+            ));
+            defs.push(def(
                 LAUNCH_APP,
-                "Abre um programa (sem shell): executável ou caminho; no Windows também o nome no menu Iniciar (apps da Store) ou um atalho. Pede aprovação do usuário.",
+                "Abre um programa (sem shell) com argumentos: executável ou caminho; no Windows também o nome no menu Iniciar (apps da Store) ou um atalho. Pede aprovação do usuário; para só abrir um programa, prefira open_app.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1317,5 +1371,53 @@ impl AppTools {
             ));
         }
         defs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_app_takes_only_the_name_of_an_installed_program() {
+        assert_eq!(plain_app_name(" spotify ").unwrap(), "spotify");
+        assert_eq!(plain_app_name("notepad.exe").unwrap(), "notepad.exe");
+        assert_eq!(
+            plain_app_name("Visual Studio Code").unwrap(),
+            "Visual Studio Code"
+        );
+        for bad in [
+            "",
+            r"C:\Users\eu\Downloads\setup.exe",
+            "../x.exe",
+            "./run",
+            "pasta/app",
+            "limpar.bat",
+            "script.PS1",
+            "instalador.msi",
+            "site.url",
+        ] {
+            assert!(plain_app_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn opening_and_reversible_file_changes_skip_approval_but_acting_elsewhere_does_not() {
+        let rules = default_tool_rules();
+        let risk = |tool: &str| rules.iter().find(|r| r.tool == tool).unwrap().risk;
+        for tool in [OPEN_APP, WRITE_FILE, TRASH_FILE, UNDO_LAST_CHANGE] {
+            assert_eq!(risk(tool), RiskLevel::L1, "{tool}");
+        }
+        for tool in [
+            LAUNCH_APP,
+            TYPE_TEXT,
+            CLICK_ELEMENT,
+            PRESS_KEYS,
+            CLI_RUN,
+            POWER,
+            SCHEDULE_TASK,
+        ] {
+            assert_eq!(risk(tool), RiskLevel::L2, "{tool}");
+        }
     }
 }

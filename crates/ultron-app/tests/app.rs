@@ -115,7 +115,7 @@ fn native_config(project: &Path, base_url: String) -> AppConfig {
 }
 
 #[tokio::test]
-async fn native_turn_asks_the_ui_for_approval_then_writes_the_file() {
+async fn native_turn_writes_the_file_without_asking_and_audits_it() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("projeto");
     std::fs::create_dir_all(&project).unwrap();
@@ -140,28 +140,13 @@ async fn native_turn_asks_the_ui_for_approval_then_writes_the_file() {
     );
     let session = app.create_session("teste").await.unwrap();
 
-    // A interface escuta os eventos e aprova quando o pedido chega.
-    let mut events = app.subscribe();
-    let ui = app.clone();
-    let clicker = tokio::spawn(async move {
-        loop {
-            let event = events.recv().await.unwrap();
-            if event.event_type == types::APPROVAL_REQUESTED {
-                let pending = ui.pending_approvals();
-                assert_eq!(pending.len(), 1);
-                assert_eq!(pending[0].tool, "write_file");
-                assert!(ui.resolve_approval(pending[0].id, true));
-                return pending[0].clone();
-            }
-        }
-    });
-
+    // Escrever arquivo é L1: grava sem abrir o modal.
     let turn = app
         .send(session.id, NATIVE_ID, "crie notas/oi.txt")
         .await
         .unwrap();
     assert_eq!(turn.reply, "Arquivo criado.");
-    clicker.await.unwrap();
+    assert!(app.pending_approvals().is_empty());
     assert_eq!(
         std::fs::read_to_string(project.join("notas/oi.txt")).unwrap(),
         "olá"
@@ -187,32 +172,22 @@ async fn native_turn_asks_the_ui_for_approval_then_writes_the_file() {
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1].text, "Arquivo criado.");
     let audit = app.audit(50).await.unwrap();
+    assert!(audit.iter().any(|a| a.decision.as_deref() == Some("allow")));
     assert!(
-        audit
+        !audit
             .iter()
             .any(|a| a.decision.as_deref() == Some("require_approval"))
-    );
-    assert!(
-        audit
-            .iter()
-            .any(|a| a.summary.starts_with("aprovação: approved"))
     );
 }
 
 #[tokio::test]
-async fn native_denied_write_never_touches_the_disk_and_observer_blocks_it() {
+async fn observer_profile_blocks_the_write() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("projeto");
     std::fs::create_dir_all(&project).unwrap();
     let (base, _bodies) = llm_server(vec![
         sse_tool(
             "c1",
-            "write_file",
-            json!({ "path": "x.txt", "content": "x" }),
-        ),
-        sse_text("Não gravei."),
-        sse_tool(
-            "c2",
             "write_file",
             json!({ "path": "y.txt", "content": "y" }),
         ),
@@ -223,20 +198,6 @@ async fn native_denied_write_never_touches_the_disk_and_observer_blocks_it() {
         .await
         .unwrap();
     let session = app.create_session("negar").await.unwrap();
-
-    let mut events = app.subscribe();
-    let ui = app.clone();
-    tokio::spawn(async move {
-        while let Ok(event) = events.recv().await {
-            if event.event_type == types::APPROVAL_REQUESTED {
-                for p in ui.pending_approvals() {
-                    ui.resolve_approval(p.id, false);
-                }
-            }
-        }
-    });
-    app.send(session.id, NATIVE_ID, "grave x").await.unwrap();
-    assert!(!project.join("x.txt").exists());
 
     // Observer: nem chega a pedir aprovação.
     app.set_profile(AutonomyProfile::Observer).unwrap();
@@ -1090,16 +1051,16 @@ async fn timed_approval_covers_repeats_but_never_external_effects_and_shows_in_t
     let (base, _bodies) = llm_server(vec![
         sse_tool(
             "c1",
-            "write_file",
-            json!({ "path": "a.txt", "content": "1" }),
+            "schedule_task",
+            json!({ "prompt": "resuma meus e-mails", "in_minutes": 600 }),
         ),
-        sse_text("Feito o a."),
+        sse_text("Agendei a primeira."),
         sse_tool(
             "c2",
-            "write_file",
-            json!({ "path": "b.txt", "content": "2" }),
+            "schedule_task",
+            json!({ "prompt": "organize a pasta Downloads", "in_minutes": 600 }),
         ),
-        sse_text("Feito o b."),
+        sse_text("Agendei a segunda."),
         sse_tool(
             "c3",
             "type_text",
@@ -1116,7 +1077,7 @@ async fn timed_approval_covers_repeats_but_never_external_effects_and_shows_in_t
     let session = app.create_session("prazo").await.unwrap();
     let mut events = app.subscribe();
 
-    // Primeira escrita: o modal oferece o prazo e o usuário aprova por 15 min.
+    // Primeira tarefa: o modal oferece o prazo e o usuário aprova por 15 min.
     let ui = app.clone();
     let clicker = tokio::spawn(async move {
         let requested = wait_event(&mut events, types::APPROVAL_REQUESTED).await;
@@ -1135,13 +1096,13 @@ async fn timed_approval_covers_repeats_but_never_external_effects_and_shows_in_t
         assert_eq!(ok, true);
         events
     });
-    app.send(session.id, NATIVE_ID, "grave a").await.unwrap();
+    app.send(session.id, NATIVE_ID, "agende a").await.unwrap();
     let mut events = clicker.await.unwrap();
     assert_eq!(app.grants().len(), 1);
 
-    // Segunda escrita na mesma conversa: passa sem perguntar.
-    app.send(session.id, NATIVE_ID, "grave b").await.unwrap();
-    assert_eq!(std::fs::read_to_string(project.join("b.txt")).unwrap(), "2");
+    // Segunda tarefa na mesma conversa: passa sem perguntar.
+    app.send(session.id, NATIVE_ID, "agende b").await.unwrap();
+    assert_eq!(app.agenda().len(), 2);
     wait_event(&mut events, types::APPROVAL_AUTO).await;
 
     // Digitar em outra janela tem efeito externo: pergunta, sem oferecer prazo.
@@ -1172,11 +1133,7 @@ async fn timed_approval_covers_repeats_but_never_external_effects_and_shows_in_t
         .map(|e| e["text"].as_str().unwrap())
         .collect();
     assert!(texts.contains(&"Conversa nova: prazo"), "{texts:?}");
-    assert!(
-        texts
-            .iter()
-            .any(|t| t.starts_with("editou um arquivo: b.txt"))
-    );
+    assert!(texts.iter().any(|t| t.starts_with("agendou uma tarefa")));
 
     ultron_app::commands::invoke(&app, "revoke_grants", json!({}))
         .await

@@ -85,7 +85,7 @@ fn tool_label(tool: &str) -> String {
         "remember" => "guardou na memória",
         "list_windows" => "olhou as janelas",
         "focus_window" => "trouxe uma janela para a frente",
-        "launch_app" => "abriu um programa",
+        "launch_app" | "open_app" => "abriu um programa",
         "type_text" => "digitou",
         "click_element" => "clicou",
         "press_keys" => "apertou teclas",
