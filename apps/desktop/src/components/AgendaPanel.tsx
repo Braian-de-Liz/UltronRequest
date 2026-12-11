@@ -76,7 +76,7 @@ export function AgendaPanel({ items, onAdd, onCancel }: AgendaPanelProps) {
       )}
       <form className="folders-add folders-add--stack" onSubmit={submit}>
         <select
-          className="folders-input"
+          className="select"
           aria-label="Tipo"
           value={kind}
           onChange={(e) => setKind(e.target.value as 'reminder' | 'task')}
@@ -99,7 +99,7 @@ export function AgendaPanel({ items, onAdd, onCancel }: AgendaPanelProps) {
           onChange={(e) => setWhen(e.target.value)}
         />
         <select
-          className="folders-input"
+          className="select"
           aria-label="Repetir"
           value={repeat}
           onChange={(e) => setRepeat(e.target.value)}

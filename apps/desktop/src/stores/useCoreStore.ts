@@ -30,7 +30,7 @@ import type {
   SessionItem,
   VoiceState,
 } from '../types/ultron';
-import type { UltronStore, VoiceInstall } from './types';
+import type { UltronStore, VoiceInstall, WindowAction } from './types';
 
 const WAKE_KEY = 'ultron.wakeWord';
 import type { NewMcpServer } from '../components/McpServersPanel';
@@ -1055,6 +1055,15 @@ export function useCoreStore(backend: Backend): UltronStore {
     [backend],
   );
 
+  // Botões da barra própria (a janela não tem a barra do Windows).
+  const windowAction = useCallback(
+    (action: WindowAction) => {
+      if (backend.transport !== 'tauri') return;
+      void backend.invoke(`window.${action}`).catch(() => {});
+    },
+    [backend],
+  );
+
   hotkeyRef.current = () => {
     setCompanionModeState(true);
     if (!conversationRef.current && statusRef.current?.voice.stt) toggleConversation();
@@ -1196,6 +1205,8 @@ export function useCoreStore(backend: Backend): UltronStore {
     setActiveView,
     companionMode,
     setCompanionMode,
+    nativeWindow: backend.transport === 'tauri',
+    windowAction,
     autostart,
     setAutostart,
     profile,

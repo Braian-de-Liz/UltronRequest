@@ -19,6 +19,10 @@ const KIND_LABEL: Record<string, string> = {
   problem: 'Problema',
 };
 
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
 /** "O que o Ultron fez hoje": a linha do tempo do dia, em português. */
 export function TimelinePanel({ timeline, daysAgo, onDay, grants, onRevokeGrants }: TimelinePanelProps) {
   const counts = timeline?.counts;
@@ -46,8 +50,9 @@ export function TimelinePanel({ timeline, daysAgo, onDay, grants, onRevokeGrants
 
       {counts && (
         <p className="timeline-counts" data-testid="timeline-counts">
-          {counts.conversations} conversas · {counts.actions} ações · {counts.approvals} aprovadas ·{' '}
-          {counts.denied} negadas
+          {plural(counts.conversations, 'conversa', 'conversas')} ·{' '}
+          {plural(counts.actions, 'ação', 'ações')} · {plural(counts.approvals, 'aprovada', 'aprovadas')} ·{' '}
+          {plural(counts.denied, 'negada', 'negadas')}
           {counts.autoApproved > 0 ? ` · ${counts.autoApproved} pelo prazo` : ''}
         </p>
       )}

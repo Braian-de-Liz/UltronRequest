@@ -4,6 +4,7 @@ import {
   AudioLines,
   Maximize2,
   Mic,
+  Minus,
   MicOff,
   Minimize2,
   PanelLeft,
@@ -137,8 +138,12 @@ export function App() {
       className={`shell ${store.companionMode ? 'shell--companion' : ''}`}
       data-testid="ultron-app"
     >
-      <header className="topbar" inert={awaitingApproval}>
-        <div className="topbar-left">
+      <header
+        className={`topbar ${store.nativeWindow ? 'topbar--frameless' : ''}`}
+        inert={awaitingApproval}
+        data-tauri-drag-region
+      >
+        <div className="topbar-left" data-tauri-drag-region>
           <button
             type="button"
             className={`icon-btn ${menu === 'sessions' ? 'icon-btn--active' : ''}`}
@@ -149,7 +154,7 @@ export function App() {
           >
             <PanelLeft size={16} />
           </button>
-          <div className="brand">
+          <div className="brand" data-tauri-drag-region>
             <span className="brand-mark" aria-hidden="true" />
             <h1 className="brand-name">Ultron</h1>
             {!isCore && (
@@ -174,7 +179,7 @@ export function App() {
           ))}
         </nav>
 
-        <div className="topbar-right">
+        <div className="topbar-right" data-tauri-drag-region>
           <button
             type="button"
             className={`icon-btn ${menu === 'settings' ? 'icon-btn--active' : ''}`}
@@ -194,6 +199,37 @@ export function App() {
           >
             {store.companionMode ? <Maximize2 size={16} /> : <Minimize2 size={16} />}
           </button>
+          {store.nativeWindow && (
+            <div className="window-controls" data-testid="window-controls">
+              <button
+                type="button"
+                className="window-btn"
+                aria-label="Minimizar"
+                title="Minimizar"
+                onClick={() => store.windowAction('minimize')}
+              >
+                <Minus size={14} />
+              </button>
+              <button
+                type="button"
+                className="window-btn"
+                aria-label="Maximizar"
+                title="Maximizar / restaurar"
+                onClick={() => store.windowAction('maximize')}
+              >
+                <Square size={11} />
+              </button>
+              <button
+                type="button"
+                className="window-btn window-btn--close"
+                aria-label="Fechar"
+                title="Fechar (continua na bandeja)"
+                onClick={() => store.windowAction('close')}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
@@ -282,11 +318,11 @@ export function App() {
               </div>
               <div>
                 <dt>Memória</dt>
-                <dd>{store.status.vault.detail}</dd>
+                <dd title={store.status.vault.detail}>{store.status.vault.detail}</dd>
               </div>
               <div>
                 <dt>Voz</dt>
-                <dd>{store.status.voice.detail}</dd>
+                <dd title={store.status.voice.detail}>{store.status.voice.detail}</dd>
               </div>
               <div>
                 <dt>Programas</dt>
@@ -301,7 +337,7 @@ export function App() {
                 .map((p) => (
                   <div key={p.id}>
                     <dt>{p.name}</dt>
-                    <dd>{p.detail}</dd>
+                    <dd title={p.detail}>{p.detail}</dd>
                   </div>
                 ))}
             </dl>

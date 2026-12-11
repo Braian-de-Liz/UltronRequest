@@ -42,6 +42,29 @@ async fn ultron_invoke(
             set_companion(&window, on).map_err(|e| e.to_string())?;
             return Ok(json!({ "companion": on }));
         }
+        // A janela não tem a barra do Windows: a interface desenha os botões.
+        "window.minimize" => {
+            let window = main_window(&app).ok_or("janela principal ausente")?;
+            window.minimize().map_err(|e| e.to_string())?;
+            return Ok(Value::Null);
+        }
+        "window.maximize" => {
+            let window = main_window(&app).ok_or("janela principal ausente")?;
+            let maximized = window.is_maximized().unwrap_or(false);
+            let result = if maximized {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            };
+            result.map_err(|e| e.to_string())?;
+            return Ok(json!({ "maximized": !maximized }));
+        }
+        "window.close" => {
+            // Como o X nativo: esconde e continua na bandeja.
+            let window = main_window(&app).ok_or("janela principal ausente")?;
+            window.hide().map_err(|e| e.to_string())?;
+            return Ok(Value::Null);
+        }
         "autostart.get" => {
             let enabled = app.autolaunch().is_enabled().unwrap_or(false);
             return Ok(json!({ "enabled": enabled }));

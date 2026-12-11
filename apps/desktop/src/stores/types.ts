@@ -83,6 +83,9 @@ export interface UltronStore {
   setActiveView: (view: ActiveView) => void;
   companionMode: boolean;
   setCompanionMode: (on: boolean) => void;
+  /** Janela sem a barra nativa: a interface desenha os próprios botões. */
+  nativeWindow: boolean;
+  windowAction: (action: WindowAction) => void;
   /** Iniciar com o sistema; `null` fora do app desktop. */
   autostart: boolean | null;
   setAutostart: (on: boolean) => void;
@@ -109,3 +112,5 @@ export interface UltronStore {
   conversationMode: boolean;
   toggleConversation: () => void;
 }
+
+export type WindowAction = 'minimize' | 'maximize' | 'close';
