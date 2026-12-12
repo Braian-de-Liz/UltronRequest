@@ -297,6 +297,8 @@ export function useDemoStore(): UltronStore {
     revokeGrants: () => {},
     voiceInstall: null,
     installVoice: () => {},
+    piperInstall: null,
+    setTtsEngine: () => {},
     wakeWord: false,
     setWakeWord: () => {},
     procedures: null,

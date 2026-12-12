@@ -38,6 +38,8 @@ pub const LIST_WINDOWS: &str = "list_windows";
 pub const FOCUS_WINDOW: &str = "focus_window";
 pub const LAUNCH_APP: &str = "launch_app";
 pub const OPEN_APP: &str = "open_app";
+pub const CLOSE_WINDOW: &str = "close_window";
+pub const MOVE_WINDOW: &str = "move_window";
 pub const TYPE_TEXT: &str = "type_text";
 pub const CLICK_ELEMENT: &str = "click_element";
 pub const PRESS_KEYS: &str = "press_keys";
@@ -108,14 +110,20 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         rule(LIST_PROCESSES, RiskLevel::L0, false),
         rule(LIST_WINDOWS, RiskLevel::L0, false),
         rule(FOCUS_WINDOW, RiskLevel::L1, false),
+        // Fecha como o X da barra de título: o programa pergunta se há algo
+        // por salvar. Auditado, sem aprovação; as janelas do Ultron ficam de fora.
+        rule(CLOSE_WINDOW, RiskLevel::L1, false),
+        // Foca a janela e só então a move ou redimensiona; as do Ultron ficam de fora.
+        rule(MOVE_WINDOW, RiskLevel::L1, false),
         // Só o nome do programa, sem argumentos nem scripts: abrir não age
         // em nada. Com argumentos o programa pode ser um interpretador
         // (`powershell -c ...`), então `launch_app` segue pedindo aprovação.
         rule(OPEN_APP, RiskLevel::L1, false),
         rule(LAUNCH_APP, RiskLevel::L2, false),
-        // Agir em outra janela pode enviar, apagar ou comprar: sempre aprovação.
+        // Clicar é o gesto comum de operar um programa: auditado, sem
+        // aprovação. Digitar e teclar (enviar, apagar, atalhos) seguem pedindo.
+        rule(CLICK_ELEMENT, RiskLevel::L1, false),
         rule(TYPE_TEXT, RiskLevel::L2, true),
-        rule(CLICK_ELEMENT, RiskLevel::L2, true),
         rule(PRESS_KEYS, RiskLevel::L2, true),
         // Só olha, mas a imagem vai para o provedor do modelo e pode mostrar
         // o que estiver aberto: L1 (o perfil Observador nega).
@@ -794,8 +802,50 @@ impl AppTools {
                     .map_err(|e| e.to_string())?;
                 Ok(format!("janela em foco: {}", w.title))
             }
+            MOVE_WINDOW => {
+                let title = str_field(input, "title")?;
+                let int = |field: &str| {
+                    input.get(field).and_then(Value::as_i64).map(|v| {
+                        i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+                    })
+                };
+                let state = match input.get("state").and_then(Value::as_str) {
+                    None => None,
+                    Some("maximize") => Some(ultron_desktop::ShowState::Maximize),
+                    Some("minimize") => Some(ultron_desktop::ShowState::Minimize),
+                    Some("restore") => Some(ultron_desktop::ShowState::Restore),
+                    Some(other) => {
+                        return Err(format!(
+                            "state '{other}' inválido: use maximize, minimize ou restore"
+                        ));
+                    }
+                };
+                let placement = ultron_desktop::Placement {
+                    state,
+                    x: int("x"),
+                    y: int("y"),
+                    width: int("width"),
+                    height: int("height"),
+                };
+                if placement == ultron_desktop::Placement::default() {
+                    return Err(String::from("informe state e/ou x, y, width, height"));
+                }
+                let w = os
+                    .move_window(title, placement)
+                    .map_err(|e| e.to_string())?;
+                Ok(format!("janela ajustada: {}", w.title))
+            }
+            CLOSE_WINDOW => {
+                let w = os
+                    .close_window(str_field(input, "title")?)
+                    .map_err(|e| e.to_string())?;
+                Ok(format!(
+                    "pedido de fechar enviado a: {} (se o programa perguntar algo, como salvar, a janela continua aberta)",
+                    w.title
+                ))
+            }
             OPEN_APP => {
-                let app = plain_app_name(str_field(input, "app")?)?;
+                let app = plain_app_target(str_field(input, "app")?)?;
                 let pid = os.launch_app(app, &[]).map_err(|e| e.to_string())?;
                 Ok(if pid == 0 {
                     format!("{app} aberto")
@@ -945,6 +995,25 @@ const SCRIPT_EXTS: [&str; 16] = [
 /// Nome de programa aceito por `open_app`: só o nome de algo instalado
 /// (PATH, programas registrados, menu Iniciar). Caminho, script e
 /// instalador ficam de fora: rodariam um arquivo qualquer sem aprovação.
+fn plain_app_target(app: &str) -> Result<&str, String> {
+    match web_address(app) {
+        Some(url) => Ok(url),
+        None => plain_app_name(app),
+    }
+}
+
+/// Endereço web `http(s)://` simples, que abre no navegador padrão. Só
+/// esses dois esquemas e sem espaço ou controle: o resto (`file:`, `ms-*:`,
+/// `javascript:`) seguiria para outro programa.
+fn web_address(app: &str) -> Option<&str> {
+    let app = app.trim();
+    let rest = app
+        .strip_prefix("https://")
+        .or_else(|| app.strip_prefix("http://"))?;
+    let ok = !rest.is_empty() && !app.chars().any(|c| c.is_whitespace() || c.is_control());
+    ok.then_some(app)
+}
+
 fn plain_app_name(app: &str) -> Result<&str, String> {
     let app = app.trim();
     if app.is_empty() {
@@ -1051,8 +1120,10 @@ impl AppTools {
             WRITE_FILE => self.write_file(input),
             VAULT_SEARCH => self.vault_search(input),
             VAULT_READ => self.vault_read(input),
-            LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | OPEN_APP | LAUNCH_APP | TYPE_TEXT
-            | CLICK_ELEMENT | PRESS_KEYS => self.os_call(tool, input),
+            LIST_PROCESSES | LIST_WINDOWS | FOCUS_WINDOW | CLOSE_WINDOW | MOVE_WINDOW
+            | OPEN_APP | LAUNCH_APP | TYPE_TEXT | CLICK_ELEMENT | PRESS_KEYS => {
+                self.os_call(tool, input)
+            }
             CLI_LIST | CLI_HELP | CLI_RUN => self.cli_call(tool, input),
             CLIPBOARD_READ | CLIPBOARD_WRITE | SET_VOLUME | SET_BRIGHTNESS | LOCK_SCREEN
             | POWER | OPEN_FOLDER | TRASH_FILE => self.system_call(tool, input),
@@ -1147,13 +1218,34 @@ impl AppTools {
                 json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }),
             ));
             defs.push(def(
+                MOVE_WINDOW,
+                "Foca a janela (id ou parte do título) e a move, redimensiona, maximiza, minimiza ou restaura. Use esta ferramenta, e não press_keys com win+setas ou alt+espaço, para mover janelas: o alvo é sempre a janela indicada, nunca o Ultron. x, y, width e height em pixels de tela (opcionais); state: maximize, minimize ou restore. Não pede aprovação.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string" },
+                        "x": { "type": "integer" },
+                        "y": { "type": "integer" },
+                        "width": { "type": "integer" },
+                        "height": { "type": "integer" },
+                        "state": { "type": "string", "enum": ["maximize", "minimize", "restore"] },
+                    },
+                    "required": ["title"],
+                }),
+            ));
+            defs.push(def(
+                CLOSE_WINDOW,
+                "Fecha uma janela pelo id ou parte do título, como o X da barra de título (o programa pode perguntar se salva). Use esta ferramenta, e não press_keys com alt+f4, para encerrar uma janela: não depende de foco e nunca fecha o Ultron. Não pede aprovação.",
+                json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }),
+            ));
+            defs.push(def(
                 OPEN_APP,
-                "Abre um programa pelo nome (ex.: \"spotify\", \"notepad\", \"Calculadora\"), sem argumentos: executável no PATH ou, no Windows, o nome no menu Iniciar. Não pede aprovação. Para passar argumentos use launch_app.",
+                "Abre um programa pelo nome (ex.: \"spotify\", \"notepad\", \"Calculadora\"), sem argumentos: executável no PATH ou, no Windows, o nome no menu Iniciar. Também abre um endereço web http(s):// no navegador padrão (ex.: \"https://www.youtube.com\"). Não pede aprovação. Para passar argumentos use launch_app.",
                 json!({ "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] }),
             ));
             defs.push(def(
                 LAUNCH_APP,
-                "Abre um programa (sem shell) com argumentos: executável ou caminho; no Windows também o nome no menu Iniciar (apps da Store) ou um atalho. Pede aprovação do usuário; para só abrir um programa, prefira open_app.",
+                "Abre um programa (sem shell) com argumentos: executável ou caminho; no Windows também o nome no menu Iniciar (apps da Store) ou um atalho. Pede aprovação do usuário; para só abrir um programa ou um endereço web, use open_app.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1177,7 +1269,7 @@ impl AppTools {
             ));
             defs.push(def(
                 PRESS_KEYS,
-                "Pressiona teclas e atalhos, como um teclado: \"enter\", \"ctrl+s\", \"alt+tab\", \"win+r\", \"ctrl+shift+esc\", \"alt+f4\"; vários em sequência separados por espaço (\"ctrl+a delete\"). Nomes: letras, números, f1-f24, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, volumeup/volumedown/mute, playpause. Com 'window' (id ou parte do título) foca a janela antes; sem, vale para a janela em foco. Pede aprovação.",
+                "Pressiona teclas e atalhos, como um teclado: \"enter\", \"ctrl+s\", \"alt+tab\", \"win+r\", \"ctrl+shift+esc\"; vários em sequência separados por espaço (\"ctrl+a delete\"). Nomes: letras, números, f1-f24, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, volumeup/volumedown/mute, playpause. Com 'window' (id ou parte do título) foca a janela antes; sem, vale para a janela em foco. Para fechar janelas use close_window e para movê-las move_window, nunca alt+f4 ou win+setas (vai para a janela em foco, que pode ser o próprio Ultron). Pede aprovação.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1197,7 +1289,7 @@ impl AppTools {
             ));
             defs.push(def(
                 CLICK_ELEMENT,
-                "Clica num botão ou controle pelo nome visível, ou em \"x,y\" dentro da janela (se a janela foi capturada com screenshot, x,y são coordenadas daquela imagem). Pede aprovação.",
+                "Clica num botão ou controle pelo nome visível, ou em \"x,y\" dentro da janela (se a janela foi capturada com screenshot, x,y são coordenadas daquela imagem).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1402,16 +1494,42 @@ mod tests {
     }
 
     #[test]
+    fn web_addresses_open_but_other_schemes_do_not() {
+        assert_eq!(
+            plain_app_target(" https://www.youtube.com/watch?v=1 ").unwrap(),
+            "https://www.youtube.com/watch?v=1"
+        );
+        assert!(plain_app_target("http://localhost:3000").is_ok());
+        for bad in [
+            "file:///C:/x.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "https://",
+            "https://a.com b",
+            "ftp://a.com",
+        ] {
+            assert!(plain_app_target(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn opening_and_reversible_file_changes_skip_approval_but_acting_elsewhere_does_not() {
         let rules = default_tool_rules();
         let risk = |tool: &str| rules.iter().find(|r| r.tool == tool).unwrap().risk;
-        for tool in [OPEN_APP, WRITE_FILE, TRASH_FILE, UNDO_LAST_CHANGE] {
+        for tool in [
+            OPEN_APP,
+            CLOSE_WINDOW,
+            MOVE_WINDOW,
+            CLICK_ELEMENT,
+            WRITE_FILE,
+            TRASH_FILE,
+            UNDO_LAST_CHANGE,
+        ] {
             assert_eq!(risk(tool), RiskLevel::L1, "{tool}");
         }
         for tool in [
             LAUNCH_APP,
             TYPE_TEXT,
-            CLICK_ELEMENT,
             PRESS_KEYS,
             CLI_RUN,
             POWER,

@@ -29,6 +29,30 @@ pub trait OsOperator: Send + Sync + std::fmt::Debug {
     fn list_windows(&self) -> Result<Vec<WindowInfo>, DesktopError>;
     fn focus_window(&self, title_or_id: &str) -> Result<WindowInfo, DesktopError>;
     fn click_element(&self, window_id: &str, element_name: &str) -> Result<(), DesktopError>;
+
+    /// Foca a janela e a maximiza, minimiza, restaura ou move e
+    /// redimensiona (pixels de tela). O alvo é sempre a janela indicada,
+    /// nunca a que estiver em foco por acaso.
+    fn move_window(
+        &self,
+        title_or_id: &str,
+        placement: ultron_win::Placement,
+    ) -> Result<WindowInfo, DesktopError> {
+        let _ = (title_or_id, placement);
+        Err(DesktopError::Unsupported(String::from(
+            "mover janelas neste operador",
+        )))
+    }
+
+    /// Pede a uma janela que feche, como o X da barra de título (o programa
+    /// pode perguntar se salva). Não depende da janela estar em foco.
+    fn close_window(&self, title_or_id: &str) -> Result<WindowInfo, DesktopError> {
+        let _ = title_or_id;
+        Err(DesktopError::Unsupported(String::from(
+            "fechar janelas neste operador",
+        )))
+    }
+
     fn type_text(&self, window_id: &str, text: &str) -> Result<(), DesktopError>;
     fn list_processes(&self) -> Result<Vec<ProcessInfo>, DesktopError>;
     fn launch_app(&self, app: &str, args: &[String]) -> Result<u32, DesktopError>;
@@ -174,6 +198,16 @@ impl OsOperator for FakeOsOperator {
             .ok_or_else(|| DesktopError::TargetNotFound(title_or_id.to_owned()))?;
         state.focused_window = Some(found.id.clone());
         Ok(found)
+    }
+
+    fn close_window(&self, title_or_id: &str) -> Result<WindowInfo, DesktopError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let at = state
+            .windows
+            .iter()
+            .position(|w| w.id == title_or_id || w.title == title_or_id)
+            .ok_or_else(|| DesktopError::TargetNotFound(title_or_id.to_owned()))?;
+        Ok(state.windows.remove(at))
     }
 
     fn click_element(&self, window_id: &str, element_name: &str) -> Result<(), DesktopError> {

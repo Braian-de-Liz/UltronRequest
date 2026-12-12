@@ -419,6 +419,36 @@ impl OsOperator for NativeOsOperator {
         )))
     }
 
+    fn move_window(
+        &self,
+        title_or_id: &str,
+        placement: ultron_win::Placement,
+    ) -> Result<WindowInfo, DesktopError> {
+        let target = self.window(title_or_id)?;
+        if cfg!(target_os = "windows") {
+            ultron_win::place(win_hwnd(&target)?, placement).map_err(win_error)?;
+            return Ok(target);
+        }
+        Err(DesktopError::Unsupported(String::from(
+            "mover janelas neste sistema",
+        )))
+    }
+
+    fn close_window(&self, title_or_id: &str) -> Result<WindowInfo, DesktopError> {
+        let target = self.window(title_or_id)?;
+        if cfg!(target_os = "windows") {
+            ultron_win::close(win_hwnd(&target)?).map_err(win_error)?;
+            return Ok(target);
+        }
+        if cfg!(target_os = "linux") {
+            run("wmctrl", &["-i", "-c", &target.id])?;
+            return Ok(target);
+        }
+        Err(DesktopError::Unsupported(String::from(
+            "fechar janelas neste sistema",
+        )))
+    }
+
     fn click_element(&self, window_id: &str, element_name: &str) -> Result<(), DesktopError> {
         let element = element_name.trim();
         if element.is_empty() {

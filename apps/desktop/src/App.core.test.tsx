@@ -126,6 +126,8 @@ class FakeBackend implements Backend {
         case 'install_voice':
           this.st = { ...this.st, voice: { ...this.st.voice, installing: true } };
           return this.st;
+        case 'set_tts_engine':
+          return this.st;
         case 'procedures':
           return this.procs;
         case 'start_recording':
@@ -490,6 +492,74 @@ describe('Ultron ligado ao Core', () => {
     await waitFor(() =>
       expect(backend.calls.filter((c) => c.command === 'status').length).toBeGreaterThan(before),
     );
+  });
+
+  it('a voz natural é opcional: baixa na primeira escolha, mostra o andamento e dá para voltar', async () => {
+    backend.st = status({
+      voice: {
+        stt: true,
+        tts: true,
+        detail: 'ok',
+        ttsEngine: 'system',
+        piperAvailable: true,
+        piperInstalled: false,
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+
+    await user.click(screen.getByRole('button', { name: 'Configurações' }));
+    const toggle = await screen.findByRole('checkbox', { name: /Voz natural/ });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    await waitFor(() =>
+      expect(
+        backend.calls.find((c) => c.command === 'set_tts_engine' && c.args.engine === 'piper'),
+      ).toBeTruthy(),
+    );
+    expect(screen.getByTestId('notice')).toHaveTextContent('Baixando a voz natural');
+
+    act(() =>
+      backend.emit({
+        kind: 'voice.piper_progress',
+        payload: { stage: 'voice', downloaded: 50, total: 100 },
+      }),
+    );
+    expect(await screen.findByRole('checkbox', { name: /Baixando a voz natural \(50%\)/ })).toBeDisabled();
+
+    backend.st = status({
+      voice: {
+        stt: true,
+        tts: true,
+        detail: 'ok',
+        ttsEngine: 'piper',
+        piperAvailable: true,
+        piperInstalled: true,
+      },
+    });
+    act(() => backend.emit({ kind: 'voice.piper_done', payload: { ok: true, detail: 'voz natural pronta' } }));
+    const ready = await screen.findByRole('checkbox', { name: 'Voz natural (Piper)' });
+    await waitFor(() => expect(ready).toBeChecked());
+
+    await user.click(ready);
+    await waitFor(() =>
+      expect(
+        backend.calls.find((c) => c.command === 'set_tts_engine' && c.args.engine === 'system'),
+      ).toBeTruthy(),
+    );
+  });
+
+  it('com tts_command no config a escolha da voz não aparece', async () => {
+    backend.st = status({
+      voice: { stt: true, tts: true, detail: 'ok', ttsEngine: 'custom', piperAvailable: true },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(backend.calls.some((c) => c.command === 'list_messages')).toBe(true));
+    await user.click(screen.getByRole('button', { name: 'Configurações' }));
+    expect(await screen.findByRole('checkbox', { name: /Ler respostas/ })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /Voz natural/ })).toBeNull();
   });
 
   it('mostra auditoria real e o estado vazio do grafo sem vault', async () => {

@@ -38,6 +38,7 @@ pub const COMMANDS: &[&str] = &[
     "knowledge_graph",
     "transcribe",
     "install_voice",
+    "set_tts_engine",
     "speak",
     "stop_speaking",
 ];
@@ -100,6 +101,11 @@ pub async fn invoke(app: &UltronApp, command: &str, args: Value) -> Result<Value
         "install_voice" => {
             let model = args.get("model").and_then(Value::as_str);
             app.install_voice(model).map_err(e)?;
+            to_value(app.status())
+        }
+        "set_tts_engine" => {
+            let engine: String = arg(&args, "engine")?;
+            app.set_tts_engine(&engine).map_err(e)?;
             to_value(app.status())
         }
         "start_recording" => to_value(app.start_recording().map_err(e)?),

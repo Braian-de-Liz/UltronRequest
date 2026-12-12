@@ -31,8 +31,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, GetProcessId, OpenProcess,
-    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessId,
+    OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
 use windows::Win32::System::Variant::VARIANT;
@@ -58,10 +58,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow,
-    GetSystemMetrics, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PW_RENDERFULLCONTENT,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
-    SW_SHOWNORMAL, SetCursorPos, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PW_RENDERFULLCONTENT,
+    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -669,6 +670,94 @@ fn bring_to_front(h: HWND) -> Result<()> {
 
 pub fn focus(raw: isize) -> Result<()> {
     on_thread(None, move || bring_to_front(hwnd(raw)))
+}
+
+/// Foca a janela e a posiciona. O foco vem primeiro e o alvo é sempre o
+/// HWND pedido: nada de atalho que vá para a janela que estiver na frente
+/// (que poderia ser o Ultron).
+pub fn place(raw: isize, p: crate::Placement) -> Result<(i32, i32, i32, i32)> {
+    on_thread(None, move || {
+        let h = hwnd(raw);
+        ensure_window(h)?;
+        // SAFETY: consulta o id do próprio processo.
+        if window_pid(h) == unsafe { GetCurrentProcessId() } {
+            return Err(WinError::new(
+                ErrorKind::Blocked,
+                "essa janela é do próprio Ultron; ele não a move",
+            ));
+        }
+        ensure_reachable(h)?;
+        if p.state != Some(crate::ShowState::Minimize) {
+            bring_to_front(h)?;
+        }
+        match p.state {
+            Some(crate::ShowState::Maximize) => {
+                // SAFETY: muda o estado de uma janela existente.
+                let _ = unsafe { ShowWindow(h, SW_MAXIMIZE) };
+            }
+            Some(crate::ShowState::Minimize) => {
+                // SAFETY: muda o estado de uma janela existente.
+                let _ = unsafe { ShowWindow(h, SW_MINIMIZE) };
+            }
+            Some(crate::ShowState::Restore) => {
+                // SAFETY: muda o estado de uma janela existente.
+                let _ = unsafe { ShowWindow(h, SW_RESTORE) };
+            }
+            None => {}
+        }
+        let moves = p.x.is_some() || p.y.is_some() || p.width.is_some() || p.height.is_some();
+        if moves {
+            // Maximizada ou minimizada, a janela ignora posição e tamanho:
+            // volta ao normal antes, a menos que o estado tenha sido pedido.
+            // SAFETY: consultas de leitura.
+            let parked = unsafe { IsZoomed(h) }.as_bool() || unsafe { IsIconic(h) }.as_bool();
+            if p.state.is_none() && parked {
+                // SAFETY: restaura uma janela existente.
+                let _ = unsafe { ShowWindow(h, SW_RESTORE) };
+            }
+            let mut rect = RECT::default();
+            // SAFETY: `rect` é local e válido para escrita.
+            unsafe { GetWindowRect(h, &mut rect) }.map_err(|e| failed("ler a posição", e))?;
+            let x = p.x.unwrap_or(rect.left);
+            let y = p.y.unwrap_or(rect.top);
+            let w = p.width.unwrap_or(rect.right - rect.left).max(1);
+            let ht = p.height.unwrap_or(rect.bottom - rect.top).max(1);
+            // SAFETY: posiciona uma janela existente, sem trocar o foco.
+            unsafe { SetWindowPos(h, None, x, y, w, ht, SWP_NOZORDER | SWP_NOACTIVATE) }
+                .map_err(|e| failed("mover a janela", e))?;
+        }
+        let mut rect = RECT::default();
+        // SAFETY: `rect` é local e válido para escrita.
+        unsafe { GetWindowRect(h, &mut rect) }.map_err(|e| failed("ler a posição", e))?;
+        Ok((
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ))
+    })
+}
+
+/// Pede à janela que feche (`WM_CLOSE`), como o X da barra de título: o
+/// programa pode perguntar se salva. Não depende de foco e recusa as janelas
+/// do próprio Ultron, que um Alt+F4 mal direcionado fecharia.
+pub fn close(raw: isize) -> Result<()> {
+    on_thread(None, move || {
+        let h = hwnd(raw);
+        ensure_window(h)?;
+        // SAFETY: consulta o id do próprio processo.
+        if window_pid(h) == unsafe { GetCurrentProcessId() } {
+            return Err(WinError::new(
+                ErrorKind::Blocked,
+                "essa janela é do próprio Ultron; ele não a fecha",
+            ));
+        }
+        ensure_reachable(h)?;
+        // SAFETY: posta uma mensagem a um HWND já validado; se a janela sumiu
+        // entre a checagem e o envio, a API só falha.
+        unsafe { PostMessageW(Some(h), WM_CLOSE, Default::default(), Default::default()) }
+            .map_err(|e| failed("fechar a janela", e))
+    })
 }
 
 fn click_screen(h: HWND, x: i32, y: i32) -> Result<()> {

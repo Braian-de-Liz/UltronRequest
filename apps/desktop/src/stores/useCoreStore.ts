@@ -240,6 +240,10 @@ export function useCoreStore(backend: Backend): UltronStore {
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   /** Download da voz em andamento (primeira vez). */
   const [voiceInstall, setVoiceInstall] = useState<VoiceInstall | null>(null);
+  const [piperInstall, setPiperInstall] = useState<{
+    downloaded: number;
+    total: number | null;
+  } | null>(null);
   /** Depois de baixar a voz, já começa a conversa que o usuário pediu. */
   const talkAfterInstall = useRef(false);
   const startTalkRef = useRef<() => void>(() => {});
@@ -298,6 +302,28 @@ export function useCoreStore(backend: Backend): UltronStore {
         })
         .catch((err: unknown) => {
           setVoiceInstall(null);
+          fail(err);
+        });
+    },
+    [backend, fail],
+  );
+
+  /** Troca a voz de saída. O Piper ainda não instalado é baixado em segundo plano. */
+  const setTtsEngine = useCallback(
+    (engine: 'system' | 'piper') => {
+      if (engine === 'piper' && !statusRef.current?.voice.piperInstalled) {
+        setNotice('Baixando a voz natural (só na primeira vez, ≈85 MB)… pode continuar usando o Ultron.');
+        setPiperInstall({ downloaded: 0, total: null });
+      }
+      backend
+        .invoke<AppStatusDto>('set_tts_engine', { engine })
+        .then((st) => {
+          statusRef.current = st;
+          setStatus(st);
+          if (!st.voice.piperInstalling) setPiperInstall(null);
+        })
+        .catch((err: unknown) => {
+          setPiperInstall(null);
           fail(err);
         });
     },
@@ -570,6 +596,27 @@ export function useCoreStore(backend: Backend): UltronStore {
                 startTalkRef.current();
               }
             })
+            .catch(() => {});
+          break;
+        }
+        case 'voice.piper_progress':
+          setPiperInstall({
+            downloaded: typeof payload.downloaded === 'number' ? payload.downloaded : 0,
+            total: typeof payload.total === 'number' ? payload.total : null,
+          });
+          break;
+        case 'voice.piper_done': {
+          setPiperInstall(null);
+          const ok = payload.ok === true;
+          const detail = typeof payload.detail === 'string' ? payload.detail : '';
+          void refreshStatus()
+            .then(() =>
+              setNotice(
+                ok
+                  ? 'Voz natural pronta: o Ultron já fala com ela.'
+                  : `Não deu para instalar a voz natural: ${detail}`,
+              ),
+            )
             .catch(() => {});
           break;
         }
@@ -1186,6 +1233,8 @@ export function useCoreStore(backend: Backend): UltronStore {
     revokeGrants,
     voiceInstall,
     installVoice: () => installVoice(false),
+    piperInstall,
+    setTtsEngine,
     wakeWord,
     setWakeWord,
     procedures,

@@ -142,7 +142,7 @@ pub fn ready_command(data_dir: &Path) -> Option<Vec<String>> {
     ))
 }
 
-fn client() -> Result<reqwest::Client, String> {
+pub(crate) fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("ultron-voice-setup")
         .connect_timeout(std::time::Duration::from_secs(20))
@@ -286,7 +286,7 @@ async fn latest_windows_asset(
     Some((url, sha))
 }
 
-async fn download(
+pub(crate) async fn download(
     client: &reqwest::Client,
     url: &str,
     dest: &Path,

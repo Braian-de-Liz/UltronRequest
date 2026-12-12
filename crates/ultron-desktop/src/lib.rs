@@ -20,6 +20,7 @@ pub use os::{
 pub use procedures::{ProcedureRecorder, ProcedureStep, RecordedProcedure, replay_procedure};
 pub use screen::{PixelLayout, Screenshot};
 pub use system::{FakeSystemControl, NativeSystemControl, PowerAction, SystemControl, parse_wpctl};
+pub use ultron_win::{Placement, ShowState};
 
 /// Utilidades de imagem das capturas (redução, PNG, base64).
 pub mod image {

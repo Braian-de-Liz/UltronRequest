@@ -162,6 +162,10 @@ impl SttEngine for CommandStt {
 #[derive(Debug, Default)]
 pub struct CommandTts {
     command: Vec<String>,
+    /// Pasta dos WAVs temporários. Com ela, `command` só sintetiza (a frase
+    /// entra pelo stdin e o WAV sai em `{wav}`, como no Piper) e o Ultron
+    /// toca o arquivo em seguida.
+    scratch: Option<PathBuf>,
     current: Mutex<Option<Child>>,
     interrupted: AtomicBool,
 }
@@ -170,9 +174,95 @@ impl CommandTts {
     pub fn new(command: Vec<String>) -> Self {
         Self {
             command,
+            scratch: None,
             current: Mutex::new(None),
             interrupted: AtomicBool::new(false),
         }
+    }
+
+    /// Sintetiza com `command` (frase no stdin, WAV em `{wav}`) e toca o WAV.
+    pub fn synthesize_then_play(command: Vec<String>, scratch: PathBuf) -> Self {
+        Self {
+            scratch: Some(scratch),
+            ..Self::new(command)
+        }
+    }
+
+    /// Executa uma etapa e espera ela acabar, de um jeito que `interrupt`
+    /// consiga cortar.
+    fn run(&self, argv: &[String], sentence: &str, stdin: Option<&[u8]>) -> Result<(), VoiceError> {
+        let (program, args) = argv
+            .split_first()
+            .ok_or_else(|| VoiceError::VoiceUnavailable(String::from("comando de TTS vazio")))?;
+        let mut child = quiet(own_group(
+            Command::new(program)
+                .args(args.iter().map(|a| a.replace("{text}", sentence)))
+                .env(TTS_TEXT_ENV, sentence),
+        ))
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| VoiceError::VoiceUnavailable(format!("{program}: {e}")))?;
+        if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            // Se o programa já saiu, o erro aparece no status abaixo.
+            let _ = pipe.write_all(bytes);
+        }
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+        let status = loop {
+            let mut guard = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(child) = guard.as_mut() else {
+                break None;
+            };
+            match child.try_wait()? {
+                Some(status) => break Some(status),
+                None => {
+                    drop(guard);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        };
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(VoiceError::Interrupted);
+        }
+        match status {
+            Some(s) if s.success() => Ok(()),
+            _ => Err(VoiceError::VoiceUnavailable(format!("{program} falhou"))),
+        }
+    }
+
+    /// Sintetiza para um WAV temporário e toca. O WAV é apagado no fim, mesmo
+    /// com erro ou interrupção.
+    fn speak_via_wav(&self, scratch: &PathBuf, sentence: &str) -> Result<(), VoiceError> {
+        // Uma linha só: o Piper trata cada linha como uma fala e regravaria o
+        // mesmo arquivo.
+        let text = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(scratch)?;
+        let wav = scratch.join(format!("tts-{}.wav", uuid::Uuid::now_v7().simple()));
+        let wav_str = wav.to_string_lossy().into_owned();
+        let synth: Vec<String> = self
+            .command
+            .iter()
+            .map(|a| a.replace("{wav}", &wav_str))
+            .collect();
+        let result = self
+            .run(&synth, &text, Some(text.as_bytes()))
+            .and_then(|()| {
+                let player = wav_player(&wav_str).ok_or_else(|| {
+                    VoiceError::VoiceUnavailable(String::from("sem programa para tocar áudio"))
+                })?;
+                self.run(&player, &text, None)
+            });
+        let _ = std::fs::remove_file(&wav);
+        result
     }
 
     /// Barge-in: corta a frase atual e as seguintes.
@@ -200,42 +290,11 @@ impl TtsEngine for CommandTts {
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(VoiceError::Interrupted);
         }
-        let (program, args) = self
-            .command
-            .split_first()
-            .ok_or_else(|| VoiceError::VoiceUnavailable(String::from("comando de TTS vazio")))?;
-        let child = quiet(own_group(
-            Command::new(program)
-                .args(args.iter().map(|a| a.replace("{text}", sentence)))
-                .env(TTS_TEXT_ENV, sentence),
-        ))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| VoiceError::VoiceUnavailable(format!("{program}: {e}")))?;
-        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-        let status = loop {
-            let mut guard = self.current.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(child) = guard.as_mut() else {
-                break None;
-            };
-            match child.try_wait()? {
-                Some(status) => break Some(status),
-                None => {
-                    drop(guard);
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            }
-        };
-        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if self.interrupted.load(Ordering::SeqCst) {
-            return Err(VoiceError::Interrupted);
+        match &self.scratch {
+            Some(scratch) => self.speak_via_wav(scratch, sentence)?,
+            None => self.run(&self.command, sentence, None)?,
         }
-        match status {
-            Some(s) if s.success() => Ok(Vec::new()),
-            _ => Err(VoiceError::VoiceUnavailable(format!("{program} falhou"))),
-        }
+        Ok(Vec::new())
     }
 }
 
@@ -300,9 +359,136 @@ pub fn windows_tts_command() -> Vec<String> {
     ]
 }
 
+/// Síntese pelo Piper: a frase entra pelo stdin (UTF-8, sem passar pelo
+/// PowerShell) e o WAV sai em `{wav}`.
+pub fn piper_command(program: &std::path::Path, model: &std::path::Path) -> Vec<String> {
+    vec![
+        program.to_string_lossy().into_owned(),
+        "--model".into(),
+        model.to_string_lossy().into_owned(),
+        "--output_file".into(),
+        "{wav}".into(),
+    ]
+}
+
+/// Voz natural (Piper) pronta para falar, se estiver instalada.
+pub fn piper_tts(data_dir: &std::path::Path, voice: &str) -> Option<CommandTts> {
+    let (program, model) = crate::piper_setup::ready(data_dir, voice)?;
+    Some(CommandTts::synthesize_then_play(
+        piper_command(&program, &model),
+        data_dir.join("voice-tmp"),
+    ))
+}
+
+/// Comando que toca um WAV neste sistema, se houver algum.
+pub fn wav_player(wav: &str) -> Option<Vec<String>> {
+    if cfg!(target_os = "windows") {
+        // `PlaySync` só espera o fim; o caminho vai entre aspas simples.
+        let script = format!(
+            "(New-Object System.Media.SoundPlayer '{}').PlaySync()",
+            wav.replace('\'', "''")
+        );
+        return Some(vec![
+            "powershell".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-ExecutionPolicy".into(),
+            "Bypass".into(),
+            "-Command".into(),
+            script,
+        ]);
+    }
+    let candidates: &[(&str, &[&str])] = &[
+        ("afplay", &[]),
+        ("paplay", &[]),
+        ("aplay", &["-q"]),
+        ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+    ];
+    candidates.iter().find_map(|(program, args)| {
+        crate::which(program).map(|_| {
+            std::iter::once((*program).to_owned())
+                .chain(args.iter().map(|a| (*a).to_owned()))
+                .chain(std::iter::once(wav.to_owned()))
+                .collect()
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn piper_gets_the_sentence_on_stdin_and_the_wav_path_as_a_placeholder() {
+        let cmd = piper_command(
+            std::path::Path::new("piper"),
+            std::path::Path::new("voz.onnx"),
+        );
+        assert_eq!(cmd.last().map(String::as_str), Some("{wav}"));
+        assert!(cmd.iter().all(|a| !a.contains("{text}")));
+        assert!(cmd.contains(&"--model".to_owned()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_player_escapes_quotes_in_the_path() {
+        let cmd = wav_player(r"C:\Users\O'Neil\x.wav").unwrap();
+        assert!(cmd.last().unwrap().contains("O''Neil"));
+    }
+
+    #[cfg(unix)]
+    fn script(dir: &std::path::Path, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn synthesizing_voice_reads_stdin_writes_the_wav_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        // Falso "piper": copia o stdin (uma linha) para o log e cria o WAV.
+        let synth = script(
+            dir.path(),
+            "synth.sh",
+            &format!(
+                "cat >> {}; echo >> {}; : > \"$1\"",
+                log.display(),
+                log.display()
+            ),
+        );
+        let tts = Arc::new(CommandTts::synthesize_then_play(
+            vec![synth, "{wav}".into()],
+            dir.path().join("tmp"),
+        ));
+        // Sem player de áudio no ambiente de teste, a síntese ainda roda e a
+        // falha vem de tocar; o importante é o que foi lido e a limpeza.
+        let _ = speak_blocking(&tts, "Olá,\nmundo.   Tudo bem?");
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert!(said.starts_with("Olá, mundo."), "{said:?}");
+        assert!(!said.trim().contains('\n'), "uma linha por frase: {said:?}");
+        let left = std::fs::read_dir(dir.path().join("tmp")).unwrap().count();
+        assert_eq!(left, 0, "o WAV temporário foi apagado");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_synthesis_is_an_error_not_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let synth = script(dir.path(), "synth.sh", "exit 3");
+        let tts = Arc::new(CommandTts::synthesize_then_play(
+            vec![synth],
+            dir.path().join("tmp"),
+        ));
+        assert!(speak_blocking(&tts, "Oi.").is_err());
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("tmp")).unwrap().count(),
+            0
+        );
+    }
 
     #[test]
     fn wav_roundtrip_and_stereo_downmix() {

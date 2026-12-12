@@ -302,6 +302,25 @@ impl VaultIndex {
         let Some(fts_query) = escape_fts5_query(query) else {
             return Ok(Vec::new());
         };
+        let hits = self.search_fts(&fts_query, project, limit)?;
+        if !hits.is_empty() {
+            return Ok(hits);
+        }
+        // Pergunta em linguagem natural ("meus projetos de portfólio"): com
+        // todas as palavras exigidas nada casa. Sem resultado, vale qualquer
+        // uma delas, as notas que casam mais palavras vêm primeiro (bm25).
+        match escape_fts5_query_any(query) {
+            Some(any) if any != fts_query => self.search_fts(&any, project, limit),
+            _ => Ok(hits),
+        }
+    }
+
+    fn search_fts(
+        &self,
+        fts_query: &str,
+        project: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, MemoryError> {
         let limit = limit.max(1) as i64;
 
         let mut stmt = self.conn.prepare(
@@ -345,6 +364,34 @@ impl VaultIndex {
             });
         }
         Ok(hits)
+    }
+
+    /// Caminho da nota a partir do que o agente escreveu: caminho sem `.md`,
+    /// título, alias ou nome do arquivo, sem diferenciar maiúsculas.
+    fn resolve_note(&self, name: &str) -> Option<String> {
+        let wanted = name.replace('\\', "/").to_lowercase();
+        let wanted = wanted.strip_suffix(".md").unwrap_or(&wanted).to_owned();
+        let mut stmt = self.conn.prepare("SELECT path, title FROM notes").ok()?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok()?
+            .filter_map(Result::ok)
+            .collect();
+        let stem = |path: &str| {
+            let lower = path.to_lowercase();
+            lower.strip_suffix(".md").unwrap_or(&lower).to_owned()
+        };
+        rows.iter()
+            .find(|(path, _)| stem(path) == wanted)
+            .or_else(|| {
+                rows.iter()
+                    .find(|(_, title)| title.to_lowercase() == wanted)
+            })
+            .or_else(|| {
+                rows.iter()
+                    .find(|(path, _)| stem(path).rsplit('/').next() == Some(wanted.as_str()))
+            })
+            .map(|(path, _)| path.clone())
     }
 
     /// Retorna a árvore de headings de uma nota, respeitando `max_chars`.
@@ -408,11 +455,15 @@ impl VaultIndex {
         heading: Option<&str>,
         max_chars: usize,
     ) -> Result<VaultExcerpt, MemoryError> {
-        let rel = normalize_rel_path(rel_path)?;
-        let full = self.vault_root.join(&rel);
-        if !full.is_file() {
-            return Err(MemoryError::NoteNotFound(rel));
+        let mut rel = normalize_rel_path(rel_path)?;
+        if !self.vault_root.join(&rel).is_file() {
+            // O agente costuma citar a nota pelo título ("AMOTIF") ou sem a
+            // extensão, em vez do caminho exato.
+            rel = self
+                .resolve_note(rel_path.trim())
+                .ok_or(MemoryError::NoteNotFound(rel))?;
         }
+        let full = self.vault_root.join(&rel);
 
         let raw = fs::read_to_string(&full)?.replace("\r\n", "\n");
         let lines: Vec<&str> = raw.lines().collect();
@@ -832,6 +883,11 @@ fn resolve_all_links(tx: &rusqlite::Transaction<'_>) -> Result<(usize, usize), M
 
 /// Escapa uma consulta livre para o parser FTS5, tratando operadores e
 /// caracteres especiais como termos literais.
+/// Como [`escape_fts5_query`], mas casando qualquer uma das palavras.
+pub fn escape_fts5_query_any(raw: &str) -> Option<String> {
+    escape_fts5_query(raw).map(|q| q.replace("\" \"", "\" OR \""))
+}
+
 pub fn escape_fts5_query(raw: &str) -> Option<String> {
     let tokens: Vec<String> = raw
         .split_whitespace()

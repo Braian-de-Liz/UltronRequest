@@ -66,6 +66,10 @@ export interface UltronStore {
   /** Download da voz (primeira vez); `null` fora dele. */
   voiceInstall: VoiceInstall | null;
   installVoice: () => void;
+  /** Download da voz natural (Piper); `null` fora dele. */
+  piperInstall: { downloaded: number; total: number | null } | null;
+  /** Troca a voz de saída; o Piper é baixado na primeira escolha. */
+  setTtsEngine: (engine: 'system' | 'piper') => void;
   /** Escuta a palavra "Ultron" com a conversa desligada. */
   wakeWord: boolean;
   setWakeWord: (on: boolean) => void;

@@ -95,6 +95,40 @@ fn wikilinks_resolve_by_path_title_and_alias_with_backlinks_and_broken_links() {
 }
 
 #[test]
+fn natural_language_search_and_notes_by_title_still_find_the_vault() {
+    let dir = TempDir::new().unwrap();
+    let mut index = VaultIndex::open_in_memory(dir.path()).unwrap();
+    write_note(
+        dir.path(),
+        "Projetos/AMOTIF.md",
+        "# AMOTIF
+
+Portfólio de animações.",
+    );
+    index.sync_file("Projetos/AMOTIF.md").unwrap();
+
+    // Palavras que não estão todas na nota: antes não achava nada.
+    let hits = index
+        .vault_search("quais são meus projetos de portfólio", None, 10)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, "Projetos/AMOTIF.md");
+    assert!(
+        index
+            .vault_search("nada parecido xyzzy", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Nota citada pelo título, sem pasta nem extensão, ou sem a extensão.
+    for name in ["AMOTIF", "amotif", "Projetos/AMOTIF", "Projetos/AMOTIF.md"] {
+        let note = index.vault_read(name, None, 4000).unwrap();
+        assert!(note.content.contains("animações"), "{name}");
+    }
+    assert!(index.vault_read("Inexistente", None, 4000).is_err());
+}
+
+#[test]
 fn search_handles_ptbr_accents_case_and_fts5_special_characters_with_stable_order() {
     let dir = TempDir::new().unwrap();
     write_note(

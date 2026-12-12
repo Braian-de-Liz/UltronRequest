@@ -417,6 +417,30 @@ export function App() {
               <span>Ler respostas em voz alta</span>
             </label>
           )}
+          {isCore &&
+            store.status?.voice.piperAvailable &&
+            store.status.voice.ttsEngine &&
+            store.status.voice.ttsEngine !== 'custom' && (
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={store.status.voice.ttsEngine === 'piper'}
+                  disabled={!!store.piperInstall || !!store.status.voice.piperInstalling}
+                  onChange={(e) => store.setTtsEngine(e.target.checked ? 'piper' : 'system')}
+                />
+                <span>
+                  {store.piperInstall || store.status.voice.piperInstalling
+                    ? `Baixando a voz natural${
+                        store.piperInstall?.total
+                          ? ` (${Math.round((store.piperInstall.downloaded / store.piperInstall.total) * 100)}%)`
+                          : ''
+                      }…`
+                    : store.status.voice.piperInstalled
+                      ? 'Voz natural (Piper)'
+                      : 'Voz natural (Piper, baixa ≈85 MB)'}
+                </span>
+              </label>
+            )}
           {store.autostart !== null && (
             <label className="toggle">
               <input

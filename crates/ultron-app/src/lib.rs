@@ -17,6 +17,7 @@ pub mod dto;
 pub mod external_mcp;
 pub mod gateway;
 pub mod memory;
+pub mod piper_setup;
 pub mod procedures;
 mod process;
 pub mod recall;
@@ -27,8 +28,9 @@ pub mod voice;
 pub mod voice_setup;
 
 pub use app::{
-    AppError, EVENT_REMINDER, EVENT_TASK_DONE, EVENT_TASK_STARTED, EVENT_VOICE_DONE,
-    EVENT_VOICE_PROGRESS, NATIVE_ID, PERSONA, UltronApp, claude_tool_rules, parse_profile, which,
+    AppError, EVENT_PIPER_DONE, EVENT_PIPER_PROGRESS, EVENT_REMINDER, EVENT_TASK_DONE,
+    EVENT_TASK_STARTED, EVENT_VOICE_DONE, EVENT_VOICE_PROGRESS, NATIVE_ID, PERSONA, UltronApp,
+    claude_tool_rules, parse_profile, which,
 };
 pub use approvals::{GRANT_MINUTES, UiApprovalGate};
 pub use config::AppConfig;

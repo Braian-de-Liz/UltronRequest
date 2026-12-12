@@ -14,6 +14,25 @@ mod sys;
 #[path = "stub.rs"]
 mod sys;
 
+/// Estado em que uma janela fica ao ser reposicionada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowState {
+    Maximize,
+    Minimize,
+    Restore,
+}
+
+/// Novo estado e/ou posição e tamanho (pixels de tela) de uma janela. O que
+/// vier vazio fica como está.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Placement {
+    pub state: Option<ShowState>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
 /// Janela de nível superior.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
@@ -304,6 +323,18 @@ pub fn list_processes() -> Result<Vec<Process>> {
 /// Traz a janela para a frente (restaura se minimizada).
 pub fn focus(hwnd: isize) -> Result<()> {
     sys::focus(hwnd)
+}
+
+/// Foca a janela e depois a maximiza, minimiza, restaura ou move e
+/// redimensiona. Devolve `(x, y, largura, altura)` finais. Recusa as janelas
+/// do próprio Ultron.
+pub fn place(hwnd: isize, placement: Placement) -> Result<(i32, i32, i32, i32)> {
+    sys::place(hwnd, placement)
+}
+
+/// Pede à janela que feche, como o X da barra de título.
+pub fn close(hwnd: isize) -> Result<()> {
+    sys::close(hwnd)
 }
 
 /// Clique em (x, y) relativo à área interna da janela.

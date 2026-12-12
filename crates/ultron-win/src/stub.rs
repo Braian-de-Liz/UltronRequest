@@ -1,6 +1,8 @@
 //! Fora do Windows: toda operação devolve `Unsupported`.
 
-use crate::{Capture, Chord, ErrorKind, Process, Result, StartApp, Volume, WinError, Window};
+use crate::{
+    Capture, Chord, ErrorKind, Placement, Process, Result, StartApp, Volume, WinError, Window,
+};
 
 fn unsupported<T>() -> Result<T> {
     Err(WinError::new(
@@ -18,6 +20,14 @@ pub fn list_processes() -> Result<Vec<Process>> {
 }
 
 pub fn focus(_hwnd: isize) -> Result<()> {
+    unsupported()
+}
+
+pub fn place(_hwnd: isize, _placement: Placement) -> Result<(i32, i32, i32, i32)> {
+    unsupported()
+}
+
+pub fn close(_hwnd: isize) -> Result<()> {
     unsupported()
 }
 

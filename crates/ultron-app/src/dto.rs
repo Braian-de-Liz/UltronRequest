@@ -86,6 +86,18 @@ pub struct VoiceStatus {
     /// Baixando agora.
     #[serde(default)]
     pub installing: bool,
+    /// Voz de saída em uso: `system`, `piper` ou `custom` (`tts_command`).
+    #[serde(default)]
+    pub tts_engine: String,
+    /// O Ultron consegue instalar ou usar o Piper neste sistema.
+    #[serde(default)]
+    pub piper_available: bool,
+    /// Piper e a voz já estão baixados.
+    #[serde(default)]
+    pub piper_installed: bool,
+    /// Baixando o Piper agora.
+    #[serde(default)]
+    pub piper_installing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

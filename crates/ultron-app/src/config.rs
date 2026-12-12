@@ -194,6 +194,13 @@ pub struct VoiceSettings {
     pub model: Option<String>,
     /// De onde baixar os modelos (padrão: o repositório oficial).
     pub model_url: Option<String>,
+    /// Voz de saída: `system` (padrão: SAPI, `say`, `espeak-ng`) ou `piper`
+    /// (voz neural local, baixada pelo próprio Ultron). Um `tts_command`
+    /// explícito vence os dois.
+    pub engine: Option<String>,
+    /// Voz do Piper (padrão `pt_BR-faber-medium`). `ULTRON_PIPER_VOICE`
+    /// substitui.
+    pub piper_voice: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -236,6 +243,30 @@ impl AppConfig {
         servers: &[McpServerSettings],
     ) -> Result<(), ConfigError> {
         Self::save_field(data_dir, "mcp_servers", serde_json::json!(servers))
+    }
+
+    /// Grava um campo de `voice` no `config.json`, preservando o resto do
+    /// arquivo e os outros campos de `voice`.
+    pub fn save_voice_field(
+        data_dir: &Path,
+        key: &str,
+        value: serde_json::Value,
+    ) -> Result<(), ConfigError> {
+        let path = data_dir.join(Self::FILE_NAME);
+        let mut doc = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<serde_json::Value>(&text)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(source) => return Err(ConfigError::Read { path, source }),
+        };
+        if !doc.is_object() {
+            doc = serde_json::json!({});
+        }
+        if !doc["voice"].is_object() {
+            doc["voice"] = serde_json::json!({});
+        }
+        doc["voice"][key] = value;
+        let text = serde_json::to_vec_pretty(&doc).unwrap_or_default();
+        std::fs::write(&path, text).map_err(|source| ConfigError::Write { path, source })
     }
 
     /// Troca um campo do `config.json` preservando o resto do arquivo.
@@ -298,6 +329,12 @@ impl AppConfig {
         }
         if let Some(v) = non_empty("ULTRON_WHISPER_MODEL_URL") {
             self.voice.model_url = Some(v.trim().to_owned());
+        }
+        if let Some(v) = non_empty("ULTRON_TTS_ENGINE") {
+            self.voice.engine = Some(v.trim().to_lowercase());
+        }
+        if let Some(v) = non_empty("ULTRON_PIPER_VOICE") {
+            self.voice.piper_voice = Some(v.trim().to_owned());
         }
         if let Some(v) = get("ULTRON_HOTKEY") {
             self.hotkey = v.trim().to_owned();

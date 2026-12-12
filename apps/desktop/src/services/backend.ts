@@ -33,6 +33,12 @@ export interface AppStatusDto {
     /** O Ultron baixa a transcrição sozinho (ausente em Cores antigos). */
     canInstall?: boolean;
     installing?: boolean;
+    /** Voz de saída em uso: do sistema, Piper (natural) ou a do `tts_command` (ausente em Cores antigos). */
+    ttsEngine?: 'system' | 'piper' | 'custom';
+    /** O Ultron consegue instalar ou usar o Piper neste sistema. */
+    piperAvailable?: boolean;
+    piperInstalled?: boolean;
+    piperInstalling?: boolean;
   };
   desktopWindows: boolean;
   desktopInput: boolean;

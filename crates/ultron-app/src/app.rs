@@ -69,6 +69,16 @@ pub const EVENT_TASK_STARTED: &str = "agenda.task_started";
 pub const EVENT_TASK_DONE: &str = "agenda.task_done";
 pub const EVENT_VOICE_PROGRESS: &str = "voice.install_progress";
 pub const EVENT_VOICE_DONE: &str = "voice.install_done";
+pub const EVENT_PIPER_PROGRESS: &str = "voice.piper_progress";
+pub const EVENT_PIPER_DONE: &str = "voice.piper_done";
+
+/// Voz do Piper escolhida (padrão: `pt_BR-faber-medium`).
+fn piper_voice_name(voice: &crate::config::VoiceSettings) -> String {
+    voice
+        .piper_voice
+        .clone()
+        .unwrap_or_else(|| crate::piper_setup::DEFAULT_VOICE.to_owned())
+}
 /// Pasta de memória (dentro dos dados do app) quando não há ULTRON_VAULT.
 pub const DEFAULT_VAULT_DIR: &str = "memoria";
 /// Quanto um comando do Claude Code espera pela decisão humana.
@@ -118,7 +128,14 @@ struct Inner {
     /// Transcrição; muda quando o Ultron baixa a voz sozinho.
     stt: std::sync::RwLock<Option<CommandStt>>,
     installing_voice: std::sync::atomic::AtomicBool,
-    tts: Option<Arc<CommandTts>>,
+    /// Voz de saída em uso; muda quando o usuário troca o motor.
+    tts: std::sync::RwLock<Option<Arc<CommandTts>>>,
+    /// Voz do sistema (ou o `tts_command` do config): a escolha padrão e o
+    /// retorno quando o Piper falha.
+    system_tts: Option<Arc<CommandTts>>,
+    /// `system`, `piper` ou `custom` (`tts_command` no config).
+    tts_engine: std::sync::RwLock<&'static str>,
+    installing_piper: std::sync::atomic::AtomicBool,
     cli_tools: Vec<String>,
     /// Políticas dos agentes ACP, para acompanhar a troca de perfil.
     acp_policies: Vec<AcpHandler>,
@@ -833,12 +850,26 @@ impl UltronApp {
             // um modelo já baixado).
             .or_else(|| crate::voice_setup::ready_command(&data_dir));
         let stt = stt_command.map(|cmd| CommandStt::new(cmd, data_dir.join("voice-tmp")));
-        let tts = config
+        let custom_tts = config.voice.tts_command.is_some();
+        let system_tts = config
             .voice
             .tts_command
             .clone()
             .or_else(detect_tts)
             .map(|cmd| Arc::new(CommandTts::new(cmd)));
+        // Um `tts_command` explícito vence; senão, o Piper se foi escolhido
+        // e já está instalado; senão, a voz do sistema.
+        let piper_tts = (!custom_tts && config.voice.engine.as_deref() == Some("piper"))
+            .then(|| {
+                crate::voice::piper_tts(&data_dir, &piper_voice_name(&config.voice)).map(Arc::new)
+            })
+            .flatten();
+        let tts_engine = match (custom_tts, piper_tts.is_some()) {
+            (true, _) => "custom",
+            (false, true) => "piper",
+            (false, false) => "system",
+        };
+        let tts = piper_tts.or_else(|| system_tts.clone());
 
         let app = Self {
             inner: Arc::new(Inner {
@@ -860,7 +891,10 @@ impl UltronApp {
                 _approval_server: approval_server,
                 stt: std::sync::RwLock::new(stt),
                 installing_voice: std::sync::atomic::AtomicBool::new(false),
-                tts,
+                tts: std::sync::RwLock::new(tts),
+                system_tts,
+                tts_engine: std::sync::RwLock::new(tts_engine),
+                installing_piper: std::sync::atomic::AtomicBool::new(false),
                 cli_tools,
                 acp_policies,
                 gateway,
@@ -1055,14 +1089,161 @@ impl UltronApp {
             .clone()
     }
 
+    fn tts(&self) -> Option<Arc<CommandTts>> {
+        self.inner
+            .tts
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn tts_engine(&self) -> &'static str {
+        *self
+            .inner
+            .tts_engine
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Corta a fala em andamento, em qualquer motor.
+    fn interrupt_speech(&self) {
+        for tts in [self.tts(), self.inner.system_tts.clone()]
+            .into_iter()
+            .flatten()
+        {
+            tts.interrupt();
+        }
+    }
+
+    /// Troca a voz de saída: `system` ou `piper`. O Piper que ainda não está
+    /// instalado é baixado em segundo plano e, no fim, passa a valer sozinho
+    /// (eventos `voice.piper_progress` e `voice.piper_done`). A escolha fica
+    /// no `config.json` e vale já, sem reabrir.
+    pub fn set_tts_engine(&self, engine: &str) -> Result<(), AppError> {
+        use std::sync::atomic::Ordering;
+        if self.tts_engine() == "custom" {
+            return Err(AppError::Invalid(String::from(
+                "a voz está definida por tts_command no config.json; remova-o para trocar aqui",
+            )));
+        }
+        match engine {
+            "system" => {
+                self.interrupt_speech();
+                self.use_engine("system", self.inner.system_tts.clone());
+                self.save_engine("system");
+                Ok(())
+            }
+            "piper" => {
+                let voice = piper_voice_name(&self.inner.config.voice);
+                if let Some(tts) = crate::voice::piper_tts(&self.inner.data_dir, &voice) {
+                    self.interrupt_speech();
+                    self.use_engine("piper", Some(Arc::new(tts)));
+                    self.save_engine("piper");
+                    return Ok(());
+                }
+                if !crate::piper_setup::can_install() {
+                    return Err(AppError::Unavailable(String::from(
+                        "o Piper só instala sozinho no Windows; nos outros sistemas rode \
+                         `pip install piper-tts` e reabra o Ultron",
+                    )));
+                }
+                if self.inner.installing_piper.swap(true, Ordering::SeqCst) {
+                    return Err(AppError::Invalid(String::from(
+                        "já estou baixando a voz natural",
+                    )));
+                }
+                self.install_piper(voice);
+                Ok(())
+            }
+            other => Err(AppError::Invalid(format!(
+                "voz desconhecida: {other} (use system ou piper)"
+            ))),
+        }
+    }
+
+    fn use_engine(&self, engine: &'static str, tts: Option<Arc<CommandTts>>) {
+        *self.inner.tts.write().unwrap_or_else(|e| e.into_inner()) = tts;
+        *self
+            .inner
+            .tts_engine
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = engine;
+    }
+
+    fn save_engine(&self, engine: &str) {
+        if let Err(err) = AppConfig::save_voice_field(&self.inner.data_dir, "engine", json!(engine))
+        {
+            tracing::warn!(error = %err, "não deu para gravar a voz escolhida");
+        }
+    }
+
+    /// Baixa o Piper e a voz; ao terminar, liga a voz natural.
+    fn install_piper(&self, voice: String) {
+        use std::sync::atomic::Ordering;
+        let mut sources = crate::piper_setup::Sources::default();
+        if let Some(url) = &self.inner.config.voice.model_url {
+            // Mesmo espelho dos modelos, para quem baixa de outro lugar.
+            sources.voice_base_url = url.clone();
+        }
+        let app = self.clone();
+        tokio::spawn(async move {
+            let correlation = Uuid::new_v4();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let reporter = {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    while let Some(p) = rx.recv().await {
+                        let p: crate::voice_setup::Progress = p;
+                        app.inner.core.events().publish(ultron_events::Event::new(
+                            Uuid::new_v4(),
+                            EVENT_PIPER_PROGRESS,
+                            Utc::now(),
+                            correlation,
+                            ultron_events::EventSource::System,
+                            json!({ "stage": p.stage, "downloaded": p.downloaded, "total": p.total }),
+                        ));
+                    }
+                })
+            };
+            let result =
+                crate::piper_setup::install(&app.inner.data_dir, &voice, &sources, move |p| {
+                    let _ = tx.send(p);
+                })
+                .await;
+            let _ = reporter.await;
+            let payload = match result {
+                Ok(()) => match crate::voice::piper_tts(&app.inner.data_dir, &voice) {
+                    Some(tts) => {
+                        app.interrupt_speech();
+                        app.use_engine("piper", Some(Arc::new(tts)));
+                        app.save_engine("piper");
+                        json!({ "ok": true, "detail": "voz natural pronta" })
+                    }
+                    None => json!({ "ok": false, "detail": "a voz baixada não abriu" }),
+                },
+                Err(err) => {
+                    tracing::warn!(error = %err, "voz natural não instalada");
+                    json!({ "ok": false, "detail": err })
+                }
+            };
+            app.inner.installing_piper.store(false, Ordering::SeqCst);
+            app.publish(EVENT_PIPER_DONE, correlation, payload).await;
+        });
+    }
+
     fn voice_status(&self) -> VoiceStatus {
         let i = &self.inner;
         let stt = self.stt().is_some();
-        let tts = i.tts.is_some();
+        let tts = self.tts().is_some();
         let installing = i.installing_voice.load(std::sync::atomic::Ordering::SeqCst);
+        let piper_voice = piper_voice_name(&i.config.voice);
         VoiceStatus {
             stt,
             tts,
+            tts_engine: self.tts_engine().to_owned(),
+            piper_available: crate::piper_setup::can_install(),
+            piper_installed: crate::piper_setup::ready(&i.data_dir, &piper_voice).is_some(),
+            piper_installing: i.installing_piper.load(std::sync::atomic::Ordering::SeqCst),
             detail: match (stt, tts, installing) {
                 (_, _, true) => String::from("baixando a voz (primeira vez)…"),
                 (true, true, _) => String::from("microfone e fala ativos"),
@@ -1722,9 +1903,7 @@ impl UltronApp {
                 "transcrição ainda não instalada: use Instalar voz (o Ultron baixa sozinho)",
             ))
         })?;
-        if let Some(tts) = &self.inner.tts {
-            tts.interrupt(); // barge-in: o usuário falou
-        }
+        self.interrupt_speech(); // barge-in: o usuário falou
         tokio::task::spawn_blocking(move || {
             use ultron_voice::SttEngine;
             let clip = decode_wav(&wav)?;
@@ -1738,15 +1917,27 @@ impl UltronApp {
     /// Fala o texto pela voz do sistema (bloqueia até terminar ou ser
     /// interrompido por `stop_speaking`).
     pub async fn speak(&self, text: &str) -> Result<SpeechDto, AppError> {
-        let tts = self.inner.tts.clone().ok_or_else(|| {
+        let tts = self.tts().ok_or_else(|| {
             AppError::Unavailable(String::from("nenhuma voz de saída no sistema"))
         })?;
+        // Se a voz natural falhar (Piper apagado, sem player), a fala sai
+        // pela voz do sistema em vez de ficar muda.
+        let fallback = (self.tts_engine() == "piper")
+            .then(|| self.inner.system_tts.clone())
+            .flatten();
         let text = text.to_owned();
-        let (sentences, interrupted) =
-            tokio::task::spawn_blocking(move || speak_blocking(&tts, &text))
-                .await
-                .map_err(|e| AppError::Unavailable(e.to_string()))?
-                .map_err(|e| AppError::Unavailable(e.to_string()))?;
+        let (sentences, interrupted) = tokio::task::spawn_blocking(move || {
+            speak_blocking(&tts, &text).or_else(|err| match fallback {
+                Some(system) => {
+                    tracing::warn!(error = %err, "voz natural falhou; usando a do sistema");
+                    speak_blocking(&system, &text)
+                }
+                None => Err(err),
+            })
+        })
+        .await
+        .map_err(|e| AppError::Unavailable(e.to_string()))?
+        .map_err(|e| AppError::Unavailable(e.to_string()))?;
         Ok(SpeechDto {
             sentences,
             interrupted,
@@ -1754,9 +1945,7 @@ impl UltronApp {
     }
 
     pub fn stop_speaking(&self) {
-        if let Some(tts) = &self.inner.tts {
-            tts.interrupt();
-        }
+        self.interrupt_speech();
     }
 
     pub async fn shutdown(self) -> Result<(), AppError> {
