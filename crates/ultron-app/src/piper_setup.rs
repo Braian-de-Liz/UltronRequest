@@ -50,6 +50,25 @@ pub fn can_install() -> bool {
     cfg!(all(windows, target_arch = "x86_64")) || crate::which("piper").is_some()
 }
 
+/// Pasta de dados para o Piper. No Windows o Piper falha quando o modelo ou o
+/// `espeak-ng-data` estão num caminho com acento (um usuário "Usuário"); nesse
+/// caso tudo vai para uma pasta só com ASCII, como `C:\Users\Public\Ultron`.
+pub fn safe_data_dir(data_dir: &Path) -> PathBuf {
+    let shared = ["PUBLIC", "ProgramData"]
+        .iter()
+        .filter_map(|var| std::env::var_os(var))
+        .map(|base| PathBuf::from(base).join("Ultron"));
+    ascii_dir(data_dir, shared)
+}
+
+/// A primeira pasta cujo caminho é só ASCII; sem nenhuma, a própria.
+fn ascii_dir(own: &Path, fallbacks: impl IntoIterator<Item = PathBuf>) -> PathBuf {
+    std::iter::once(own.to_path_buf())
+        .chain(fallbacks)
+        .find(|p| p.to_str().is_some_and(str::is_ascii))
+        .unwrap_or_else(|| own.to_path_buf())
+}
+
 fn program_dir(data_dir: &Path) -> PathBuf {
     voice_dir(data_dir).join("piper")
 }
@@ -266,6 +285,18 @@ mod tests {
         let (program, found_model) = ready(dir.path(), DEFAULT_VOICE).unwrap();
         assert_eq!(program, release.join(program_names()[0]));
         assert_eq!(found_model, model);
+    }
+
+    #[test]
+    fn accented_data_folders_move_the_piper_files_to_an_ascii_path() {
+        let own = Path::new("C:/Users/Usuário/AppData/app");
+        let shared = PathBuf::from("C:/Users/Public/Ultron");
+        assert_eq!(ascii_dir(own, [shared.clone()]), shared);
+        // Já em ASCII, fica onde está.
+        let plain = Path::new("C:/Users/ana/app");
+        assert_eq!(ascii_dir(plain, [shared]), plain);
+        // Sem alternativa em ASCII, tenta a própria pasta.
+        assert_eq!(ascii_dir(own, [PathBuf::from("C:/Usuário")]), own);
     }
 
     #[test]

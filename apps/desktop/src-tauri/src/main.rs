@@ -287,6 +287,13 @@ fn main() {
             // Pasta de dados persistente do sistema (não a temporária).
             let data_dir = app.path().app_data_dir()?;
             let mut config = AppConfig::load(&data_dir)?;
+            // O Piper não abre vozes em caminhos com acento (ex.: "Usuário").
+            if config.voice.piper_dir.is_none() {
+                let safe = ultron_app::piper_setup::safe_data_dir(&data_dir);
+                if safe != data_dir {
+                    config.voice.piper_dir = Some(safe);
+                }
+            }
             // Sem pasta de trabalho configurada, vale a pasta pessoal (não a de
             // onde o app foi aberto: pelo menu Iniciar seria a do programa).
             if config.project_root.is_none() {

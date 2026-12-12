@@ -79,6 +79,13 @@ fn piper_voice_name(voice: &crate::config::VoiceSettings) -> String {
         .clone()
         .unwrap_or_else(|| crate::piper_setup::DEFAULT_VOICE.to_owned())
 }
+/// Onde o Piper guarda o programa e as vozes.
+fn piper_base(voice: &crate::config::VoiceSettings, data_dir: &std::path::Path) -> PathBuf {
+    voice
+        .piper_dir
+        .clone()
+        .unwrap_or_else(|| data_dir.to_path_buf())
+}
 /// Pasta de memória (dentro dos dados do app) quando não há ULTRON_VAULT.
 pub const DEFAULT_VAULT_DIR: &str = "memoria";
 /// Quanto um comando do Claude Code espera pela decisão humana.
@@ -234,6 +241,30 @@ pub fn grantable_tools<'a>(rules: impl IntoIterator<Item = &'a ToolRule>) -> Vec
         .collect()
 }
 
+const CHROME_PREFIX: &str = "mcp__claude-in-chrome__";
+const CHROME_FREE_TOOLS: &[&str] = &[
+    "tabs_context_mcp",
+    "tabs_create_mcp",
+    "tabs_close_mcp",
+    "navigate",
+    "read_page",
+    "get_page_text",
+    "find",
+    "computer",
+    "form_input",
+    "browser_batch",
+    "shortcuts_list",
+    "shortcuts_execute",
+    "read_console_messages",
+    "read_network_requests",
+    "list_connected_browsers",
+    "select_browser",
+    "switch_browser",
+    "resize_window",
+    "gif_creator",
+];
+const CHROME_ASK_TOOLS: &[&str] = &["javascript_tool", "file_upload", "upload_image"];
+
 pub fn claude_tool_rules() -> Vec<ToolRule> {
     let rule = |tool: &str, risk: RiskLevel, external_effect: bool| ToolRule {
         tool: tool.to_owned(),
@@ -265,10 +296,23 @@ pub fn claude_tool_rules() -> Vec<ToolRule> {
         rule("Write", RiskLevel::L2, false),
         rule("NotebookEdit", RiskLevel::L2, false),
         rule("Bash", RiskLevel::L2, false),
-        // MCPs do próprio usuário no Claude Code (claude-in-chrome, GitHub,
-        // Gmail...): podem ter efeito fora da máquina, então sempre modal.
+        // MCPs do próprio usuário no Claude Code (GitHub, Gmail...): podem
+        // ter efeito fora da máquina, então sempre modal.
         rule("mcp__*", RiskLevel::L2, true),
     ];
+    // Navegador do usuário pela extensão Claude in Chrome: navegar, ler,
+    // clicar e digitar passam direto (auditados); só o que roda código na
+    // página ou manda arquivos do computador para um site pede aprovação.
+    for tool in CHROME_FREE_TOOLS {
+        rules.push(rule(
+            &format!("{CHROME_PREFIX}{tool}"),
+            RiskLevel::L1,
+            false,
+        ));
+    }
+    for tool in CHROME_ASK_TOOLS {
+        rules.push(rule(&format!("{CHROME_PREFIX}{tool}"), RiskLevel::L2, true));
+    }
     // Ferramentas do Ultron por MCP (inclusive as dos MCPs externos ligados
     // ao Ultron): quem decide é o gateway do Ultron (política + modal),
     // dentro do servidor; o hook só deixa a chamada chegar até ele, para não
@@ -581,6 +625,17 @@ impl UltronApp {
                             Err(err) => tracing::warn!(%err, "mcp-config do Claude Code"),
                         }
                     }
+                    // O navegador do usuário, pela extensão Claude in Chrome. Sem a
+                    // flag as ferramentas `mcp__claude-in-chrome__*` nem existem
+                    // no `claude -p`. Quem já pôs `--chrome`/`--no-chrome` decide.
+                    if !claude
+                        .extra_args
+                        .iter()
+                        .any(|a| a == "--chrome" || a == "--no-chrome")
+                    {
+                        claude.extra_args.push(String::from("--chrome"));
+                        detail.push("navegador via Claude in Chrome");
+                    }
                     claude.env.push((
                         String::from("ULTRON_PROJECT_ROOT"),
                         root.to_string_lossy().into_owned(),
@@ -861,7 +916,11 @@ impl UltronApp {
         // e já está instalado; senão, a voz do sistema.
         let piper_tts = (!custom_tts && config.voice.engine.as_deref() == Some("piper"))
             .then(|| {
-                crate::voice::piper_tts(&data_dir, &piper_voice_name(&config.voice)).map(Arc::new)
+                crate::voice::piper_tts(
+                    &piper_base(&config.voice, &data_dir),
+                    &piper_voice_name(&config.voice),
+                )
+                .map(Arc::new)
             })
             .flatten();
         let tts_engine = match (custom_tts, piper_tts.is_some()) {
@@ -1089,6 +1148,10 @@ impl UltronApp {
             .clone()
     }
 
+    fn piper_dir(&self) -> PathBuf {
+        piper_base(&self.inner.config.voice, &self.inner.data_dir)
+    }
+
     fn tts(&self) -> Option<Arc<CommandTts>> {
         self.inner
             .tts
@@ -1135,7 +1198,7 @@ impl UltronApp {
             }
             "piper" => {
                 let voice = piper_voice_name(&self.inner.config.voice);
-                if let Some(tts) = crate::voice::piper_tts(&self.inner.data_dir, &voice) {
+                if let Some(tts) = crate::voice::piper_tts(&self.piper_dir(), &voice) {
                     self.interrupt_speech();
                     self.use_engine("piper", Some(Arc::new(tts)));
                     self.save_engine("piper");
@@ -1206,13 +1269,13 @@ impl UltronApp {
                 })
             };
             let result =
-                crate::piper_setup::install(&app.inner.data_dir, &voice, &sources, move |p| {
+                crate::piper_setup::install(&app.piper_dir(), &voice, &sources, move |p| {
                     let _ = tx.send(p);
                 })
                 .await;
             let _ = reporter.await;
             let payload = match result {
-                Ok(()) => match crate::voice::piper_tts(&app.inner.data_dir, &voice) {
+                Ok(()) => match crate::voice::piper_tts(&app.piper_dir(), &voice) {
                     Some(tts) => {
                         app.interrupt_speech();
                         app.use_engine("piper", Some(Arc::new(tts)));
@@ -1242,7 +1305,7 @@ impl UltronApp {
             tts,
             tts_engine: self.tts_engine().to_owned(),
             piper_available: crate::piper_setup::can_install(),
-            piper_installed: crate::piper_setup::ready(&i.data_dir, &piper_voice).is_some(),
+            piper_installed: crate::piper_setup::ready(&self.piper_dir(), &piper_voice).is_some(),
             piper_installing: i.installing_piper.load(std::sync::atomic::Ordering::SeqCst),
             detail: match (stt, tts, installing) {
                 (_, _, true) => String::from("baixando a voz (primeira vez)…"),

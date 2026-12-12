@@ -201,6 +201,10 @@ pub struct VoiceSettings {
     /// Voz do Piper (padrão `pt_BR-faber-medium`). `ULTRON_PIPER_VOICE`
     /// substitui.
     pub piper_voice: Option<String>,
+    /// Pasta de dados do Piper, quando não é a do app. O Ultron preenche sozinho
+    /// no Windows se o caminho dos dados tem acento, porque o Piper não abre
+    /// modelos nesse tipo de caminho.
+    pub piper_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
