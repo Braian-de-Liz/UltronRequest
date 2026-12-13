@@ -1,6 +1,7 @@
 //! Voice Interface do Ultron (Plano Diretor; TDD.md, Fase 8 — FR-021, FR-022).
 
 mod error;
+pub mod listen;
 mod pipeline;
 mod profiles;
 mod ptt;

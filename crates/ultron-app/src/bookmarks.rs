@@ -32,8 +32,14 @@ pub fn browser_roots() -> Vec<(String, PathBuf)> {
     let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut roots = Vec::new();
     if let Some(local) = env("LOCALAPPDATA") {
-        roots.push(("Chrome", local.join("Google").join("Chrome").join("User Data")));
-        roots.push(("Edge", local.join("Microsoft").join("Edge").join("User Data")));
+        roots.push((
+            "Chrome",
+            local.join("Google").join("Chrome").join("User Data"),
+        ));
+        roots.push((
+            "Edge",
+            local.join("Microsoft").join("Edge").join("User Data"),
+        ));
         roots.push((
             "Brave",
             local
@@ -45,10 +51,7 @@ pub fn browser_roots() -> Vec<(String, PathBuf)> {
         roots.push(("Arc", local.join("Arc").join("User Data")));
     }
     if let Some(roaming) = env("APPDATA") {
-        roots.push((
-            "Opera",
-            roaming.join("Opera Software").join("Opera Stable"),
-        ));
+        roots.push(("Opera", roaming.join("Opera Software").join("Opera Stable")));
         roots.push((
             "Opera GX",
             roaming.join("Opera Software").join("Opera GX Stable"),
@@ -276,7 +279,10 @@ mod tests {
         let roots = vec![(String::from("Chrome"), dir.path().to_path_buf())];
 
         let out = search(&roots, "metalúrgica", None);
-        assert!(out.contains("[Chrome/Default] Barra > Faculdade > Engenharia"), "{out}");
+        assert!(
+            out.contains("[Chrome/Default] Barra > Faculdade > Engenharia"),
+            "{out}"
+        );
         assert!(out.contains("https://drive.google.com/drive/folders/abc"));
         assert!(!out.contains("senha") && !out.contains("sessao"));
     }

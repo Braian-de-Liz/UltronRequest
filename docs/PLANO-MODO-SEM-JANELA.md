@@ -1,7 +1,45 @@
 # Plano: Ultron sem janela (modo `ultron listen`)
 
-Status: **proposta, nada implementado.** Diagnóstico por leitura do código (não rodei o app).
-Depende da Fase 3 de `PLANO-AUTONOMIA.md` (parada de emergência).
+Status: **primeira versão implementada (Fases B a D, parte da E).** A parada de emergência
+(pré-requisito) já existia.
+
+## Andamento
+
+Feito:
+- `crates/ultron-voice/src/listen.rs`: detector de voz, recorte de frases com pré-roll,
+  mistura para mono e reamostragem para 16 kHz, palavra de ativação (`wake_command`), pedido
+  de parada por voz (`is_stop_command`), ruído do whisper (`[BLANK_AUDIO]`) e `speakable`.
+  São portas de `recorder.ts` e `speech.ts`, com testes.
+- `crates/ultron-cli` (binário `ultron`): captura de microfone com `cpal` numa thread própria,
+  `listen`, `status`, `say`, `halt`, `stop` e `devices`. O controle passa pela porta de
+  loopback com token, e porta, token e pid ficam em `listen.json` na pasta de dados. Esse
+  arquivo é também a trava de instância única.
+- `UltronApp::transcribe_ambient`: transcreve sem cortar a fala. O microfone do `cpal` não tem
+  cancelamento de eco, então a palavra de ativação é quem decide interromper (barge-in).
+  Enquanto o Ultron fala, frases sem "Ultron" são ignoradas.
+- Aprovações: com terminal, `Aprovar? [s/N]` (prazo de 2 min, depois nega). Sem terminal,
+  nega e avisa em voz. A voz nunca aprova; "Ultron, para" aciona a parada de emergência.
+- Usa a mesma pasta de dados do app (`%APPDATA%\dev.ultron.requests`), com os mesmos ajustes
+  de `piper_dir`, `project_root` e `ultron-hook`. Se a transcrição não estiver instalada, o
+  `listen` baixa sozinho.
+
+Verificado: testes unitários (`ultron-voice` listen, `ultron-cli` controle) e um teste real
+numa pasta de dados temporária: microfone aberto, `status`, recusa de segunda instância,
+`say` com resposta do Claude Code e `stop`. Sem terminal, um `launch_app` pedido pelo Claude
+Code foi negado com aviso e nada abriu; o hook do Ultron estava ativo. **Não verificado:** um
+ciclo falado completo (voz → whisper → agente → voz), que é manual. Também falta confirmar com
+som alto que a própria fala ("Estou ouvindo.", "Sim?") nunca vira pedido: frases gravadas
+enquanto o Ultron fala, mais 600 ms de folga, só valem com "Ultron" no começo.
+
+Pendente:
+- Notificação do Windows com Aprovar/Negar (item 12) e iniciar com o Windows (item 9).
+- Atalho global de emergência no modo sem janela (exige `RegisterHotKey` em `ultron-win`).
+  Hoje a parada sem janela é por "Ultron, para", `ultron halt`, `ultron stop` ou Ctrl+C.
+- Indicador na bandeja (item 15); hoje o aviso é o terminal e a frase "Ultron ouvindo".
+- A trava só impede dois `ultron listen`. O app desktop não a respeita: não rode os dois
+  ao mesmo tempo na mesma pasta de dados.
+- Enquanto a Fase 3 de autonomia não sair, `type_text`, `press_keys` e `launch_app`
+  continuam pedindo aprovação.
 
 ## Objetivo
 

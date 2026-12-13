@@ -31,9 +31,9 @@ use crate::approval_server::{ApprovalServer, start_approval_server};
 use crate::approvals::UiApprovalGate;
 use crate::config::{AppConfig, McpServerSettings, NativeApi};
 use crate::dto::{
-    AgendaItemDto, AppStatus, ApprovalDto, AuditDto, EmergencyStopDto, FoldersDto, GrantDto, GraphDto, GraphEdgeDto,
-    GraphNodeDto, McpServerDto, MessageDto, ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent,
-    VaultStatus, VoiceStatus,
+    AgendaItemDto, AppStatus, ApprovalDto, AuditDto, EmergencyStopDto, FoldersDto, GrantDto,
+    GraphDto, GraphEdgeDto, GraphNodeDto, McpServerDto, MessageDto, ProviderDto, SessionDto,
+    SpeechDto, TurnDto, UiEvent, VaultStatus, VoiceStatus,
 };
 use crate::external_mcp::ExternalMcps;
 use crate::gateway::{ActiveTurns, ToolGate, gateway_tools};
@@ -2009,6 +2009,26 @@ impl UltronApp {
         tokio::task::spawn_blocking(move || {
             use ultron_voice::SttEngine;
             let clip = decode_wav(&wav)?;
+            stt.transcribe(&clip)
+        })
+        .await
+        .map_err(|e| AppError::Unavailable(e.to_string()))?
+        .map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
+    /// Transcreve uma frase do microfone aberto (`ultron listen`) sem cortar
+    /// a fala em andamento: sem cancelamento de eco, a frase pode ser a
+    /// própria voz do Ultron, e quem decide interromper é a palavra de
+    /// ativação.
+    pub async fn transcribe_ambient(
+        &self,
+        clip: ultron_voice::AudioClip,
+    ) -> Result<String, AppError> {
+        let stt = self.stt().ok_or_else(|| {
+            AppError::Unavailable(String::from("transcrição ainda não instalada"))
+        })?;
+        tokio::task::spawn_blocking(move || {
+            use ultron_voice::SttEngine;
             stt.transcribe(&clip)
         })
         .await

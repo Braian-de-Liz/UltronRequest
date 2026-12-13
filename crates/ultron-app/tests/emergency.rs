@@ -45,7 +45,11 @@ async fn parada_de_emergencia_bloqueia_clique_e_digitacao_mas_nao_a_leitura() {
     )
     .await;
     assert!(click.is_error, "clique deveria ser bloqueado");
-    assert!(click.content.contains("parada de emergência"), "{}", click.content);
+    assert!(
+        click.content.contains("parada de emergência"),
+        "{}",
+        click.content
+    );
     let typed = call(&tools, TYPE_TEXT, json!({ "window": "w1", "text": "oi" })).await;
     assert!(typed.is_error, "digitação deveria ser bloqueada");
     assert!(os.clicked().is_empty(), "nada foi clicado");

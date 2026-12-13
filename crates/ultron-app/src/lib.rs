@@ -8,9 +8,9 @@
 pub mod acp_policy;
 pub mod agenda;
 mod app;
-pub mod bookmarks;
 mod approval_server;
 mod approvals;
+pub mod bookmarks;
 pub mod cli_anything;
 pub mod commands;
 pub mod config;
