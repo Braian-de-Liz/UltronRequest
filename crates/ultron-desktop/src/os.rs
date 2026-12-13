@@ -276,8 +276,7 @@ impl OsOperator for FakeOsOperator {
     /// Janela cinza de 3000x1500 (reduzida pela metade ou mais).
     fn capture_window(&self, window_id: &str) -> Result<(WindowInfo, Screenshot), DesktopError> {
         // Mesma busca do operador real: id, título exato ou parte dele.
-        let window = crate::native_os::find_window(self.list_windows()?, window_id)
-            .ok_or_else(|| DesktopError::TargetNotFound(window_id.to_owned()))?;
+        let window = crate::native_os::find_window(self.list_windows()?, window_id)?;
         let shot = encode(3000, 1500, &vec![200; 3000 * 1500 * 3], PixelLayout::Rgb)?;
         Ok((window, shot))
     }

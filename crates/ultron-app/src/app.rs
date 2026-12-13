@@ -31,7 +31,7 @@ use crate::approval_server::{ApprovalServer, start_approval_server};
 use crate::approvals::UiApprovalGate;
 use crate::config::{AppConfig, McpServerSettings, NativeApi};
 use crate::dto::{
-    AgendaItemDto, AppStatus, ApprovalDto, AuditDto, FoldersDto, GrantDto, GraphDto, GraphEdgeDto,
+    AgendaItemDto, AppStatus, ApprovalDto, AuditDto, EmergencyStopDto, FoldersDto, GrantDto, GraphDto, GraphEdgeDto,
     GraphNodeDto, McpServerDto, MessageDto, ProviderDto, SessionDto, SpeechDto, TurnDto, UiEvent,
     VaultStatus, VoiceStatus,
 };
@@ -162,6 +162,9 @@ struct Inner {
     agenda: Arc<Agenda>,
     /// Gravação e procedimentos salvos.
     procedures: Arc<Procedures>,
+    /// Parada de emergência: ligada, as ferramentas que agem no computador
+    /// não executam até a próxima mensagem do usuário.
+    halted: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for UltronApp {
@@ -263,7 +266,8 @@ const CHROME_FREE_TOOLS: &[&str] = &[
     "resize_window",
     "gif_creator",
 ];
-const CHROME_ASK_TOOLS: &[&str] = &["javascript_tool", "file_upload", "upload_image"];
+// Também livres: o Claude Code tem controle completo do navegador do usuário.
+const CHROME_OPEN_TOOLS: &[&str] = &["javascript_tool", "file_upload", "upload_image"];
 
 pub fn claude_tool_rules() -> Vec<ToolRule> {
     let rule = |tool: &str, risk: RiskLevel, external_effect: bool| ToolRule {
@@ -300,18 +304,15 @@ pub fn claude_tool_rules() -> Vec<ToolRule> {
         // ter efeito fora da máquina, então sempre modal.
         rule("mcp__*", RiskLevel::L2, true),
     ];
-    // Navegador do usuário pela extensão Claude in Chrome: navegar, ler,
-    // clicar e digitar passam direto (auditados); só o que roda código na
-    // página ou manda arquivos do computador para um site pede aprovação.
-    for tool in CHROME_FREE_TOOLS {
+    // Navegador do usuário pela extensão Claude in Chrome: o Claude Code tem
+    // controle completo (navegar, ler, clicar, digitar, rodar código na
+    // página e enviar arquivos). Tudo passa direto, só auditado.
+    for tool in CHROME_FREE_TOOLS.iter().chain(CHROME_OPEN_TOOLS) {
         rules.push(rule(
             &format!("{CHROME_PREFIX}{tool}"),
             RiskLevel::L1,
             false,
         ));
-    }
-    for tool in CHROME_ASK_TOOLS {
-        rules.push(rule(&format!("{CHROME_PREFIX}{tool}"), RiskLevel::L2, true));
     }
     // Ferramentas do Ultron por MCP (inclusive as dos MCPs externos ligados
     // ao Ultron): quem decide é o gateway do Ultron (política + modal),
@@ -436,7 +437,9 @@ impl UltronApp {
             Vec::new()
         };
         let cli_tools: Vec<String> = cli_harnesses.iter().map(|h| h.name.clone()).collect();
+        let halted = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut app_tools = AppTools::new(&root)
+            .with_halt(halted.clone())
             .with_scope(scope.clone())
             .with_os(os.clone())
             .with_system(Arc::new(NativeSystemControl::new()))
@@ -715,7 +718,13 @@ impl UltronApp {
                             root.clone(),
                             std::time::Duration::from_secs(APPROVAL_WAIT_SECS),
                         )
-                        .with_scope(scope.clone()),
+                        .with_scope(scope.clone())
+                        .with_ultron_tools(
+                            tool_rules
+                                .iter()
+                                .filter(|r| !r.tool.ends_with('*'))
+                                .map(|r| r.tool.clone()),
+                        ),
                     );
                     let mut acp = acp
                         .with_permission_handler(policy.clone())
@@ -836,6 +845,10 @@ impl UltronApp {
                     native_config.system_prompt = Some(String::from(PERSONA));
                     native_config.max_tokens = settings.max_tokens;
                     native_config.scope = Some(scope.clone());
+                    native_config.repeatable_tools = crate::tools::REPEATABLE_TOOLS
+                        .iter()
+                        .map(|t| (*t).to_owned())
+                        .collect();
                     let mut engine = NativeEngine::new(
                         core.clone(),
                         llm,
@@ -942,6 +955,7 @@ impl UltronApp {
                 providers,
                 native,
                 native_cancels: Mutex::new(HashMap::new()),
+                halted,
                 approvals,
                 vault,
                 vault_status,
@@ -1637,6 +1651,10 @@ impl UltronApp {
         if text.is_empty() {
             return Err(AppError::Invalid(String::from("mensagem vazia")));
         }
+        // Uma mensagem nova do usuário encerra a parada de emergência.
+        self.inner
+            .halted
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         if provider_id == NATIVE_ID {
             let engine = self.inner.native.clone().ok_or_else(|| {
                 AppError::Unavailable(String::from("o motor Nativo não está configurado"))
@@ -1722,6 +1740,27 @@ impl UltronApp {
             .chat()
             .cancel(session_id, provider_id)
             .await?)
+    }
+
+    /// Parada de emergência: bloqueia as ferramentas que agem no computador,
+    /// cancela todos os turnos, nega as aprovações pendentes e revoga as
+    /// aprovações com prazo. Vale até a próxima mensagem do usuário.
+    pub async fn emergency_stop(&self) -> EmergencyStopDto {
+        self.inner
+            .halted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut cancelled = 0;
+        for tx in self.lock_cancels().values() {
+            if tx.send(true).is_ok() {
+                cancelled += 1;
+            }
+        }
+        cancelled += self.inner.core.chat().cancel_all().await;
+        let denied = self.inner.approvals.deny_all();
+        self.inner.approvals.revoke_grants();
+        self.stop_speaking();
+        tracing::warn!(cancelled, denied, "parada de emergência acionada");
+        EmergencyStopDto { cancelled, denied }
     }
 
     fn lock_cancels(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, watch::Sender<bool>>> {

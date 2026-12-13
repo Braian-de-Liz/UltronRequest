@@ -26,11 +26,12 @@ fn browsing_and_clicking_in_chrome_do_not_ask() {
 }
 
 #[test]
-fn running_code_or_sending_files_from_chrome_still_asks() {
+fn running_code_or_sending_files_from_chrome_no_longer_asks() {
+    // O Claude Code tem controle completo do navegador: nada pede aprovação.
     for tool in ["javascript_tool", "file_upload", "upload_image"] {
         let (risk, external) = rule(&format!("mcp__claude-in-chrome__{tool}"));
-        assert_eq!(risk, RiskLevel::L2, "{tool}");
-        assert!(external, "{tool}");
+        assert_eq!(risk, RiskLevel::L1, "{tool}");
+        assert!(!external, "{tool}");
     }
 }
 

@@ -1,7 +1,7 @@
 # UltronRequest
 
 Camada pessoal de IA para desktop (Rust + Tauri v2). O planejamento está em
-[`Specs-plan.md`](Specs-plan.md) (Plano Diretor) e [`TDD.md`](TDD.md) (estratégia test-first).
+[`Specs-plan.md`](Specs-plan.md) (Plano Diretor) e [`TDD.md`](TDD.md) (estratégia test-first). A documentação do **estado atual** (arquitetura, segurança, ferramentas, configuração e lacunas) está em [`docs/`](docs/README.md).
 
 ## Estado atual
 

@@ -57,12 +57,14 @@ use windows::Win32::UI::Shell::{
     SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow,
-    GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PW_RENDERFULLCONTENT,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER,
+    BringWindowToTop, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClientRect,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOPMOST, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, PW_RENDERFULLCONTENT, PostMessageW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow, WM_CLOSE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -237,6 +239,107 @@ fn window_pid(h: HWND) -> u32 {
     // SAFETY: `pid` é um u32 local válido para escrita.
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     pid
+}
+
+/// A janela é do próprio processo (o Ultron)?
+fn is_own(h: HWND) -> bool {
+    // SAFETY: consulta o id do próprio processo.
+    window_pid(h) == unsafe { GetCurrentProcessId() }
+}
+
+/// Recusa agir numa janela do próprio Ultron: um clique ou uma tecla nela
+/// aprovaria, cancelaria ou digitaria no próprio chat.
+fn ensure_not_self(h: HWND) -> Result<()> {
+    if is_own(h) {
+        return Err(WinError::new(
+            ErrorKind::Blocked,
+            "essa janela é do próprio Ultron; ele não clica, digita nem tecla nela",
+        ));
+    }
+    Ok(())
+}
+
+/// Janelas de nível superior visíveis do próprio processo.
+fn own_windows() -> Vec<isize> {
+    let mut handles: Vec<isize> = Vec::new();
+    // SAFETY: ver `list_windows`: o callback só roda durante a chamada e
+    // recebe um ponteiro para `handles`, vivo até o fim dela.
+    let _ = unsafe {
+        EnumWindows(
+            Some(collect_window),
+            LPARAM(&mut handles as *mut Vec<isize> as isize),
+        )
+    };
+    handles
+        .into_iter()
+        .filter(|&raw| {
+            let h = hwnd(raw);
+            // SAFETY: consulta só de leitura.
+            unsafe { IsWindowVisible(h) }.as_bool() && is_own(h)
+        })
+        .collect()
+}
+
+/// Enquanto vive, as janelas do Ultron que estavam "sempre no topo" (modo
+/// flutuante) descem para o fundo, para não engolir o clique dado em outra
+/// janela. No `Drop` voltam para o topo, sem roubar o foco.
+struct OwnTopmostLowered(Vec<isize>);
+
+impl OwnTopmostLowered {
+    fn lower() -> Self {
+        let is_topmost = |raw: isize| {
+            // SAFETY: consulta só de leitura.
+            let ex_style = unsafe { GetWindowLongW(hwnd(raw), GWL_EXSTYLE) } as u32;
+            ex_style & WS_EX_TOPMOST.0 != 0
+        };
+        let lowered: Vec<isize> = own_windows()
+            .into_iter()
+            .filter(|&r| is_topmost(r))
+            .collect();
+        // Assíncrono: a mudança roda na thread de interface do app, e esta
+        // thread nunca fica presa esperando por ela.
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        for &raw in &lowered {
+            // SAFETY: muda só a ordem Z de uma janela existente do próprio
+            // processo, sem mover, redimensionar nem ativar. `HWND_BOTTOM`
+            // também tira o "sempre no topo".
+            let _ = unsafe { SetWindowPos(hwnd(raw), Some(HWND_BOTTOM), 0, 0, 0, 0, flags) };
+        }
+        for _ in 0..12 {
+            if !lowered.iter().any(|&r| is_topmost(r)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Self(lowered)
+    }
+}
+
+impl Drop for OwnTopmostLowered {
+    fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        // O Windows entrega o clique logo depois do `SendInput`; uma folga
+        // curta garante que ele já caiu na janela certa.
+        std::thread::sleep(Duration::from_millis(60));
+        for &raw in &self.0 {
+            // SAFETY: devolve o "sempre no topo" a uma janela do próprio
+            // processo, sem mover, redimensionar nem ativar. Assíncrono: esta
+            // thread não espera a thread de interface do app.
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd(raw),
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                )
+            };
+        }
+    }
 }
 
 fn open_process(pid: u32) -> Option<OwnedHandle> {
@@ -669,7 +772,12 @@ fn bring_to_front(h: HWND) -> Result<()> {
 }
 
 pub fn focus(raw: isize) -> Result<()> {
-    on_thread(None, move || bring_to_front(hwnd(raw)))
+    on_thread(None, move || {
+        let h = hwnd(raw);
+        ensure_window(h)?;
+        ensure_not_self(h)?;
+        bring_to_front(h)
+    })
 }
 
 /// Foca a janela e a posiciona. O foco vem primeiro e o alvo é sempre o
@@ -760,9 +868,75 @@ pub fn close(raw: isize) -> Result<()> {
     })
 }
 
+/// Quem recebe um clique em (x, y) da tela: a janela de nível superior sob
+/// o ponto (`None` fora de qualquer monitor).
+fn root_at(x: i32, y: i32) -> Option<HWND> {
+    // SAFETY: consulta só de leitura, com um POINT por valor.
+    let child = unsafe { WindowFromPoint(POINT { x, y }) };
+    if child.is_invalid() {
+        return None;
+    }
+    // SAFETY: consulta só de leitura; HWND inválido devolve nulo.
+    let root = unsafe { GetAncestor(child, GA_ROOT) };
+    Some(if root.is_invalid() { child } else { root })
+}
+
+/// O clique em (x, y) cai na janela `h`? Vale a própria janela ou outra do
+/// mesmo programa (menu aberto, lista suspensa, diálogo), nunca uma do Ultron.
+fn lands_on(h: HWND, root: HWND) -> bool {
+    !is_own(root) && (root == h || window_pid(root) == window_pid(h))
+}
+
+/// Descreve quem cobre o ponto, para o agente entender o bloqueio.
+fn cover_name(root: HWND) -> String {
+    if is_own(root) {
+        return String::from("a janela do próprio Ultron");
+    }
+    let title = window_title(root);
+    let process = process_name(window_pid(root)).unwrap_or_default();
+    match (title.trim().is_empty(), process.is_empty()) {
+        (true, true) => String::from("outra janela"),
+        (true, false) => format!("uma janela de {process}"),
+        (false, true) => format!("'{title}'"),
+        (false, false) => format!("'{title}' [{process}]"),
+    }
+}
+
+/// Foca a janela e clica em (x, y) da tela, só se o ponto cair nela. Se
+/// outra janela cobre o ponto, tenta focar mais uma vez; persistindo, recusa
+/// sem clicar (clicar ali acertaria a janela errada).
 fn click_screen(h: HWND, x: i32, y: i32) -> Result<()> {
     ensure_reachable(h)?;
+    ensure_not_self(h)?;
+    let _lowered = OwnTopmostLowered::lower();
     bring_to_front(h)?;
+    let mut target = root_at(x, y);
+    if !target.is_some_and(|root| lands_on(h, root)) {
+        std::thread::sleep(Duration::from_millis(150));
+        // SAFETY: janela existente, conferida por `ensure_window`.
+        let _ = unsafe { BringWindowToTop(h) };
+        bring_to_front(h)?;
+        target = root_at(x, y);
+    }
+    match target {
+        None => {
+            return Err(WinError::new(
+                ErrorKind::Blocked,
+                format!("o ponto ({x}, {y}) está fora da tela; nada foi clicado"),
+            ));
+        }
+        Some(root) if !lands_on(h, root) => {
+            return Err(WinError::new(
+                ErrorKind::Blocked,
+                format!(
+                    "{} cobre esse ponto da janela; nada foi clicado. Mova ou feche o que \
+                     está por cima, ou use outro elemento",
+                    cover_name(root)
+                ),
+            ));
+        }
+        Some(_) => {}
+    }
     // SAFETY: move o cursor para uma coordenada de tela.
     unsafe { SetCursorPos(x, y) }.map_err(|e| failed("mover o mouse", e))?;
     std::thread::sleep(Duration::from_millis(30));
@@ -773,6 +947,7 @@ pub fn click_point(raw: isize, x: i32, y: i32) -> Result<()> {
     on_thread(None, move || {
         let h = hwnd(raw);
         ensure_window(h)?;
+        ensure_not_self(h)?;
         let mut point = POINT { x, y };
         // SAFETY: `point` é local e válido para leitura e escrita.
         if !unsafe { ClientToScreen(h, &mut point) }.as_bool() {
@@ -787,6 +962,7 @@ pub fn type_text(raw: isize, text: &str) -> Result<()> {
     on_thread(None, move || {
         let h = hwnd(raw);
         ensure_window(h)?;
+        ensure_not_self(h)?;
         ensure_reachable(h)?;
         bring_to_front(h)?;
         std::thread::sleep(Duration::from_millis(80));
@@ -829,9 +1005,20 @@ pub fn press_keys(raw: Option<isize>, chords: Vec<Chord>) -> Result<()> {
         if let Some(raw) = raw {
             let h = hwnd(raw);
             ensure_window(h)?;
+            ensure_not_self(h)?;
             ensure_reachable(h)?;
             bring_to_front(h)?;
             std::thread::sleep(Duration::from_millis(80));
+        } else {
+            // Sem janela, as teclas vão para a da frente: nunca o Ultron.
+            let front = foreground();
+            if !front.is_invalid() && is_own(front) {
+                return Err(WinError::new(
+                    ErrorKind::Blocked,
+                    "a janela da frente é o próprio Ultron; informe 'window' com a janela \
+                     que deve receber as teclas",
+                ));
+            }
         }
         for chord in &chords {
             let mut inputs: Vec<INPUT> = chord
@@ -956,6 +1143,7 @@ fn pattern<T: Interface>(
 
 fn automate_click(h: HWND, name: &str, progress: &mpsc::Sender<Progress>) -> Result<String> {
     ensure_window(h)?;
+    ensure_not_self(h)?;
     ensure_reachable(h)?;
     // SAFETY: cria o cliente da UI Automation nesta thread com COM ativo.
     let uia: IUIAutomation =

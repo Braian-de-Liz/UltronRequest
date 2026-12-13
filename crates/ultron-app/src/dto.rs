@@ -154,6 +154,16 @@ pub struct TurnDto {
     pub reply: String,
 }
 
+/// Resultado da parada de emergência.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmergencyStopDto {
+    /// Turnos cancelados.
+    pub cancelled: usize,
+    /// Pedidos de aprovação negados.
+    pub denied: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalDto {

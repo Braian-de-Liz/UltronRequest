@@ -1142,6 +1142,49 @@ async fn timed_approval_covers_repeats_but_never_external_effects_and_shows_in_t
 }
 
 #[tokio::test]
+async fn emergency_stop_denies_pending_approvals_and_revokes_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projeto");
+    std::fs::create_dir_all(&project).unwrap();
+    let (base, _bodies) = llm_server(vec![
+        sse_tool(
+            "c1",
+            "type_text",
+            json!({ "window": "Bloco", "text": "oi" }),
+        ),
+        sse_text("Parei."),
+    ])
+    .await;
+    let mut config = native_config(&project, base);
+    config.memory_idle_secs = 0;
+    let app = UltronApp::start(config, dir.path().join("dados"))
+        .await
+        .unwrap();
+    let session = app.create_session("parada").await.unwrap();
+    let mut events = app.subscribe();
+
+    // Digitar pede aprovação; em vez de responder, o usuário aciona a parada.
+    let ui = app.clone();
+    let stopper = tokio::spawn(async move {
+        wait_event(&mut events, types::APPROVAL_REQUESTED).await;
+        let stopped = ultron_app::commands::invoke(&ui, "emergency_stop", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(stopped["denied"], 1, "{stopped}");
+    });
+    // A parada cancela o turno em andamento.
+    let outcome = app.send(session.id, NATIVE_ID, "digite oi").await;
+    assert!(
+        format!("{outcome:?}").contains("Cancelled"),
+        "o turno deveria ser cancelado: {outcome:?}"
+    );
+    stopper.await.unwrap();
+
+    assert!(app.pending_approvals().is_empty());
+    assert!(app.grants().is_empty());
+}
+
+#[tokio::test]
 async fn records_what_the_ultron_does_and_hands_the_steps_back_to_repeat() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("projeto");

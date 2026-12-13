@@ -10,6 +10,7 @@ import {
   PanelLeft,
   Plus,
   Settings2,
+  OctagonX,
   Square,
   Trash2,
   X,
@@ -646,6 +647,15 @@ export function App() {
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
+            <button
+              type="button"
+              className="send-btn send-btn--emergency"
+              aria-label="Parar tudo agora"
+              title="Parar tudo agora (Ctrl+Alt+Pause)"
+              onClick={store.emergencyStop}
+            >
+              <OctagonX size={16} />
+            </button>
             {store.busy ? (
               <button
                 type="button"

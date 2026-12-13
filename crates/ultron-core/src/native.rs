@@ -53,6 +53,11 @@ pub struct NativeConfig {
     /// Pastas em que as ferramentas podem mexer em arquivos (vale na hora
     /// quando muda). `None`: só `root`.
     pub scope: Option<ScopeHandle>,
+    /// Ferramentas de leitura que podem repetir a mesma chamada no turno sem
+    /// contar como ciclo: a tela e as janelas mudam entre uma chamada e
+    /// outra (ex.: `screenshot` antes e depois de clicar). O limite de
+    /// iterações continua valendo para elas.
+    pub repeatable_tools: Vec<String>,
 }
 
 impl NativeConfig {
@@ -69,6 +74,7 @@ impl NativeConfig {
             turn_timeout: Duration::from_secs(15 * 60),
             approval_timeout: Duration::from_secs(5 * 60),
             scope: None,
+            repeatable_tools: Vec::new(),
         }
     }
 }
@@ -507,7 +513,8 @@ impl<A: AuditSink> NativeEngine<A> {
 
         let call_hash = request.call_hash().to_owned();
         let cycle_key = (call.name.clone(), call_hash.clone());
-        if !seen_calls.insert(cycle_key) {
+        let repeatable = self.config.repeatable_tools.contains(&call.name);
+        if !repeatable && !seen_calls.insert(cycle_key) {
             return Err(NativeError::CycleDetected {
                 tool: call.name.clone(),
                 call_hash,

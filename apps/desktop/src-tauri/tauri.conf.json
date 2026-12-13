@@ -5,7 +5,7 @@
   "identifier": "dev.ultron.requests",
   "build": {
     "beforeDevCommand": "cargo build -p ultron-security --bin ultron-hook && bun run dev",
-    "devUrl": "http://localhost:1420",
+    "devUrl": "http://localhost:1430",
     "beforeBuildCommand": "cargo build --release -p ultron-security --bin ultron-hook && bun run build",
     "frontendDist": "../dist"
   },

@@ -231,6 +231,39 @@ async fn max_iterations_and_cycle_detection_stop_the_loop() {
         matches!(err2, NativeError::CycleDetected { ref tool, .. } if tool == "Read"),
         "{err2:?}"
     );
+
+    // Leitura marcada como repetível: a mesma chamada passa de novo e o
+    // turno termina normalmente.
+    let h3 = NativeHarness::new().await;
+    h3.tools.set_output("Read", ToolOutput::ok("tela"));
+    let llm3 = Arc::new(ScriptedLlm::new("anthropic"));
+    for i in 0..2 {
+        llm3.push_turn(vec![
+            LlmEvent::ToolUse {
+                call_id: format!("rep_{i}"),
+                name: "Read".to_owned(),
+                input: json!({ "file_path": "mesmo.rs" }),
+            },
+            LlmEvent::Done {
+                stop_reason: StopReason::ToolUse,
+            },
+        ]);
+    }
+    llm3.push_turn(vec![
+        LlmEvent::TextDelta {
+            text: "pronto".to_owned(),
+        },
+        LlmEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]);
+    let mut cfg3 = NativeConfig::new("claude-sonnet", h3.dir.path());
+    cfg3.repeatable_tools = vec!["Read".to_owned()];
+    let engine3 = h3.engine(llm3, h3.policy_config(), cfg3);
+    let session3 = h3.core.sessions().create("repetível").await.unwrap();
+    let outcome = engine3.send(session3.id, "olhe duas vezes").await.unwrap();
+    assert_eq!(outcome.reply, "pronto");
+    assert_eq!(outcome.iterations, 3);
 }
 
 #[tokio::test]

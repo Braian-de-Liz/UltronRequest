@@ -40,6 +40,8 @@ export interface UltronStore {
   /** Há um turno em andamento na sessão ativa. */
   busy: boolean;
   cancelTurn: () => void;
+  /** Parada de emergência: cancela tudo, nega aprovações e bloqueia o Ultron até a próxima mensagem. */
+  emergencyStop: () => void;
   /** Grafo do vault; `null` quando não há (ou no modo demonstração). */
   graph: { nodes: KnowledgeNode[]; edges: KnowledgeEdge[] } | null;
   refreshAudit: () => void;

@@ -4,6 +4,9 @@ use thiserror::Error;
 pub enum DesktopError {
     #[error("alvo não encontrado: {0}")]
     TargetNotFound(String),
+    /// Mais de uma janela casa com o pedido; a mensagem lista as candidatas.
+    #[error("{0}")]
+    AmbiguousTarget(String),
     #[error("parâmetros inválidos para '{tool}': {reason}")]
     InvalidParams { tool: String, reason: String },
     #[error("não suportado neste sistema: {0}")]

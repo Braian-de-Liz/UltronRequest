@@ -84,6 +84,17 @@ impl UiApprovalGate {
         self.lock_grants().clear();
     }
 
+    /// Nega todos os pedidos pendentes (parada de emergência). Devolve quantos
+    /// estavam esperando.
+    pub fn deny_all(&self) -> usize {
+        let drained: Vec<_> = self.lock().drain().collect();
+        let count = drained.len();
+        for (_, (_, tx)) in drained {
+            let _ = tx.send(ApprovalResponse::Denied);
+        }
+        count
+    }
+
     /// Resolve um pedido. Devolve `false` se ele não existe (já resolvido,
     /// expirado ou id errado): nada é aprovado por engano.
     pub fn resolve(&self, approval_id: Uuid, approved: bool) -> bool {
@@ -182,6 +193,22 @@ mod tests {
             call_hash: "h".into(),
             reason: "r".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn deny_all_denies_every_pending_request_and_forgets_them() {
+        let gate = Arc::new(UiApprovalGate::new());
+        let (g1, g2) = (gate.clone(), gate.clone());
+        let t1 = tokio::spawn(async move { g1.request(req(1)).await });
+        let t2 = tokio::spawn(async move { g2.request(req(2)).await });
+        while gate.pending().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(gate.deny_all(), 2);
+        assert_eq!(t1.await.unwrap(), ApprovalResponse::Denied);
+        assert_eq!(t2.await.unwrap(), ApprovalResponse::Denied);
+        assert!(gate.pending().is_empty());
+        assert_eq!(gate.deny_all(), 0, "sem pendentes não há o que negar");
     }
 
     #[tokio::test]

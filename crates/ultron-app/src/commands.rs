@@ -16,6 +16,7 @@ pub const COMMANDS: &[&str] = &[
     "list_messages",
     "send_message",
     "cancel_turn",
+    "emergency_stop",
     "pending_approvals",
     "resolve_approval",
     "set_profile",
@@ -85,6 +86,7 @@ pub async fn invoke(app: &UltronApp, command: &str, args: Value) -> Result<Value
             app.cancel(id, &provider).await.map_err(e)?;
             Ok(Value::Null)
         }
+        "emergency_stop" => to_value(app.emergency_stop().await),
         "pending_approvals" => to_value(app.pending_approvals()),
         "resolve_approval" => {
             let id: Uuid = arg(&args, "approvalId")?;

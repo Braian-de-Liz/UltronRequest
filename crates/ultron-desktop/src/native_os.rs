@@ -70,7 +70,39 @@ impl NativeOsOperator {
 
     fn window(&self, window_id: &str) -> Result<WindowInfo, DesktopError> {
         find_window(self.list_windows()?, window_id)
-            .ok_or_else(|| DesktopError::TargetNotFound(format!("janela {window_id}")))
+    }
+
+    /// Janela para entrada simulada (focar, clicar, digitar, teclar): as do
+    /// próprio Ultron ficam fora da busca, para um título como "Ultron" não
+    /// resolver para o chat dele.
+    fn input_window(&self, window_id: &str) -> Result<WindowInfo, DesktopError> {
+        if !cfg!(target_os = "windows") {
+            return self.window(window_id);
+        }
+        let me = std::process::id();
+        let (own, others): (Vec<_>, Vec<_>) = ultron_win::list_windows()
+            .map_err(win_error)?
+            .into_iter()
+            .partition(|w| w.pid == me);
+        let own: Vec<WindowInfo> = own.iter().map(window_info).collect();
+        let self_refusal = || {
+            DesktopError::Failed(format!(
+                "'{}' é a janela do próprio Ultron; ele não clica, digita nem tecla nela",
+                window_id.trim()
+            ))
+        };
+        if own
+            .iter()
+            .any(|w| w.id.eq_ignore_ascii_case(window_id.trim()))
+        {
+            return Err(self_refusal());
+        }
+        match find_window(others.iter().map(window_info).collect(), window_id) {
+            Err(DesktopError::TargetNotFound(_)) if find_window(own, window_id).is_ok() => {
+                Err(self_refusal())
+            }
+            other => other,
+        }
     }
 
     /// O sistema tem como listar janelas?
@@ -242,25 +274,61 @@ pub fn windows_command_line(args: &[String]) -> String {
         .join(" ")
 }
 
-/// Escolhe a janela: id exato, depois título igual, depois título que
-/// contém o texto (sem diferenciar maiúsculas).
-pub fn find_window(windows: Vec<WindowInfo>, query: &str) -> Option<WindowInfo> {
+/// Escolhe a janela, sem chutar: id exato; senão título igual (com ou sem o
+/// ` [programa]` do fim); senão título que contém o texto. Sem diferenciar
+/// maiúsculas. Se mais de uma janela empata no melhor critério, devolve
+/// [`DesktopError::AmbiguousTarget`] com as candidatas, para o agente
+/// escolher pelo id.
+pub fn find_window(windows: Vec<WindowInfo>, query: &str) -> Result<WindowInfo, DesktopError> {
     let query = query.trim();
     let lower = query.to_lowercase();
-    let mut by_title = None;
-    let mut partial = None;
+    if lower.is_empty() {
+        return Err(DesktopError::TargetNotFound(String::from(
+            "janela não informada",
+        )));
+    }
+    let mut exact = Vec::new();
+    let mut partial = Vec::new();
     for w in windows {
         if w.id.eq_ignore_ascii_case(query) {
-            return Some(w);
+            return Ok(w);
         }
         let title = w.title.to_lowercase();
-        if by_title.is_none() && title == lower {
-            by_title = Some(w);
-        } else if partial.is_none() && !lower.is_empty() && title.contains(&lower) {
-            partial = Some(w);
+        let bare = strip_process_suffix(&title);
+        if title == lower || bare == lower {
+            exact.push(w);
+        } else if title.contains(&lower) {
+            partial.push(w);
         }
     }
-    by_title.or(partial)
+    let mut pick = if exact.is_empty() { partial } else { exact };
+    let n = pick.len();
+    if n <= 1 {
+        return pick
+            .pop()
+            .ok_or_else(|| DesktopError::TargetNotFound(format!("janela {query}")));
+    }
+    const SHOWN: usize = 8;
+    let mut list: Vec<String> = pick
+        .iter()
+        .take(SHOWN)
+        .map(|w| format!("{} {}", w.id, w.title))
+        .collect();
+    if n > SHOWN {
+        list.push(format!("... e mais {}", n - SHOWN));
+    }
+    Err(DesktopError::AmbiguousTarget(format!(
+        "{n} janelas casam com '{query}'; repita usando o id de uma delas: {}",
+        list.join("; ")
+    )))
+}
+
+/// `"sem título - bloco de notas [notepad]"` → `"sem título - bloco de notas"`.
+fn strip_process_suffix(title: &str) -> &str {
+    match title.rfind(" [") {
+        Some(i) if title.ends_with(']') => &title[..i],
+        _ => title,
+    }
 }
 
 /// `ps -eo pid=,comm=` → (pid, nome).
@@ -367,7 +435,7 @@ impl OsOperator for NativeOsOperator {
         let window = window_id
             .map(str::trim)
             .filter(|w| !w.is_empty())
-            .map(|w| self.window(w))
+            .map(|w| self.input_window(w))
             .transpose()?;
         if cfg!(target_os = "windows") {
             let hwnd = window.as_ref().map(win_hwnd).transpose()?;
@@ -405,7 +473,7 @@ impl OsOperator for NativeOsOperator {
     }
 
     fn focus_window(&self, title_or_id: &str) -> Result<WindowInfo, DesktopError> {
-        let target = self.window(title_or_id)?;
+        let target = self.input_window(title_or_id)?;
         if cfg!(target_os = "windows") {
             ultron_win::focus(win_hwnd(&target)?).map_err(win_error)?;
             return Ok(target);
@@ -457,7 +525,7 @@ impl OsOperator for NativeOsOperator {
                 reason: String::from("elemento vazio"),
             });
         }
-        let window = self.window(window_id)?;
+        let window = self.input_window(window_id)?;
         if cfg!(target_os = "windows") {
             let hwnd = win_hwnd(&window)?;
             match parse_point(element) {
@@ -510,7 +578,7 @@ impl OsOperator for NativeOsOperator {
     }
 
     fn type_text(&self, window_id: &str, text: &str) -> Result<(), DesktopError> {
-        let window = self.window(window_id)?;
+        let window = self.input_window(window_id)?;
         if cfg!(target_os = "windows") {
             ultron_win::type_text(win_hwnd(&window)?, text).map_err(win_error)?;
             return Ok(());
@@ -788,23 +856,56 @@ mod tests {
             w("0x2", "Word"),
             w("0x3", "Calculadora [calculatorapp]"),
         ];
-        assert_eq!(
-            find_window(all.clone(), "0X3").map(|w| w.id),
-            Some("0x3".into())
+        let id = |q: &str| find_window(all.clone(), q).map(|w| w.id).ok();
+        assert_eq!(id("0X3"), Some("0x3".into()));
+        // Título igual vence o parcial, mesmo havendo vários parciais.
+        assert_eq!(id("word"), Some("0x2".into()));
+        // Título sem o " [programa]" do fim também é igual.
+        assert_eq!(id("CALCULADORA"), Some("0x3".into()));
+        // Parcial único.
+        assert_eq!(id("winword"), Some("0x1".into()));
+        assert!(matches!(
+            find_window(all.clone(), "excel"),
+            Err(DesktopError::TargetNotFound(_))
+        ));
+        assert!(matches!(
+            find_window(all, "  "),
+            Err(DesktopError::TargetNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn ambiguous_window_titles_list_the_candidates() {
+        let w = |id: &str, title: &str| WindowInfo {
+            id: id.into(),
+            title: title.into(),
+            elements: Vec::new(),
+        };
+        let all = vec![
+            w("0x1", "Sem título - Bloco de Notas [notepad]"),
+            w("0x2", "notas.txt - Bloco de Notas [notepad]"),
+            w("0x3", "Ultron [ultron-desktop]"),
+        ];
+        // Dois parciais: nada de pegar o primeiro.
+        let err = find_window(all.clone(), "bloco de notas").unwrap_err();
+        let DesktopError::AmbiguousTarget(message) = err else {
+            panic!("esperava ambiguidade: {err:?}");
+        };
+        assert!(
+            message.contains("0x1") && message.contains("0x2"),
+            "{message}"
         );
-        assert_eq!(
-            find_window(all.clone(), "word").map(|w| w.id),
-            Some("0x2".into())
-        );
-        assert_eq!(
-            find_window(all.clone(), "CALCULADORA").map(|w| w.id),
-            Some("0x3".into())
-        );
-        assert_eq!(
-            find_window(all.clone(), "winword").map(|w| w.id),
-            Some("0x1".into())
-        );
-        assert!(find_window(all, "excel").is_none());
+        assert!(!message.contains("0x3"), "{message}");
+        // Dois títulos iguais também são ambíguos.
+        let twins = vec![w("0xA", "Calculadora"), w("0xB", "Calculadora")];
+        assert!(matches!(
+            find_window(twins.clone(), "calculadora"),
+            Err(DesktopError::AmbiguousTarget(_))
+        ));
+        // O id resolve a ambiguidade.
+        assert_eq!(find_window(twins, "0xb").unwrap().id, "0xB");
+        assert_eq!(strip_process_suffix("a [b]"), "a");
+        assert_eq!(strip_process_suffix("a [b] c"), "a [b] c");
     }
 
     #[cfg(unix)]

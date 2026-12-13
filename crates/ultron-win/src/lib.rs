@@ -320,7 +320,8 @@ pub fn list_processes() -> Result<Vec<Process>> {
     sys::list_processes()
 }
 
-/// Traz a janela para a frente (restaura se minimizada).
+/// Traz a janela para a frente (restaura se minimizada). Recusa as janelas
+/// do próprio Ultron.
 pub fn focus(hwnd: isize) -> Result<()> {
     sys::focus(hwnd)
 }
@@ -337,24 +338,30 @@ pub fn close(hwnd: isize) -> Result<()> {
     sys::close(hwnd)
 }
 
-/// Clique em (x, y) relativo à área interna da janela.
+/// Clique em (x, y) relativo à área interna da janela. Só clica se o ponto
+/// cair nela (ou numa janela do mesmo programa, como um menu aberto); se
+/// outra janela cobre o ponto, devolve [`ErrorKind::Blocked`] sem clicar.
+/// Recusa as janelas do próprio Ultron.
 pub fn click_point(hwnd: isize, x: i32, y: i32) -> Result<()> {
     sys::click_point(hwnd, x, y)
 }
 
-/// Digita o texto na janela como um teclado Unicode.
+/// Digita o texto na janela como um teclado Unicode. Recusa as janelas do
+/// próprio Ultron.
 pub fn type_text(hwnd: isize, text: &str) -> Result<()> {
     sys::type_text(hwnd, text)
 }
 
-/// Aciona o elemento pelo nome (UI Automation). Devolve o nome do elemento.
 /// Pressiona combinações de teclas (`parse_keys`), com a janela em foco
-/// antes quando `hwnd` é informado.
+/// antes quando `hwnd` é informado. Recusa as janelas do próprio Ultron,
+/// inclusive quando, sem `hwnd`, ele é a janela da frente.
 pub fn press_keys(hwnd: Option<isize>, spec: &str) -> Result<()> {
     let chords = parse_keys(spec)?;
     sys::press_keys(hwnd, chords)
 }
 
+/// Aciona o elemento pelo nome (UI Automation). Devolve o nome do elemento.
+/// Recusa as janelas do próprio Ultron.
 pub fn click_element(hwnd: isize, name: &str) -> Result<String> {
     sys::click_element(hwnd, name)
 }

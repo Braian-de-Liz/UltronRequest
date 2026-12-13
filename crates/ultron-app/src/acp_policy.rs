@@ -6,6 +6,7 @@
 //! Claude Code e do motor Nativo; aprovado, a aprovação é concedida para a
 //! chamada exata e a política decide de novo.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -93,6 +94,17 @@ pub fn is_ultron_tool_call(kind: &str, title: &str) -> bool {
         || title.ends_with("(ultron)")
 }
 
+/// Pedido de permissão para uma ferramenta do Ultron no formato do Antigravity:
+/// tipo `execute` e título `MCP Tool <nome>`. Só vale se o nome for exatamente
+/// o de uma ferramenta do Ultron: um comando de terminal com esse título não
+/// está na lista, e o nome no meio de um texto maior também não.
+pub fn is_ultron_mcp_title(title: &str, ultron_tools: &HashSet<String>) -> bool {
+    title
+        .trim()
+        .strip_prefix("MCP Tool ")
+        .is_some_and(|name| ultron_tools.contains(name.trim()))
+}
+
 /// Ponte `AcpPermissionHandler` → `PolicyEngine` + modal de aprovação.
 pub struct AcpPolicy<A: AuditSink + Send + 'static> {
     core: UltronCore,
@@ -102,6 +114,9 @@ pub struct AcpPolicy<A: AuditSink + Send + 'static> {
     root: PathBuf,
     scope: ScopeHandle,
     wait: Duration,
+    /// Nomes das ferramentas do Ultron (e dos MCPs externos ligados a ele):
+    /// quem decide é o gateway, então aqui não se pergunta de novo.
+    ultron_tools: HashSet<String>,
 }
 
 impl<A: AuditSink + Send + 'static> std::fmt::Debug for AcpPolicy<A> {
@@ -136,7 +151,14 @@ impl<A: AuditSink + Send + 'static> AcpPolicy<A> {
             root: root.into(),
             scope: ScopeHandle::default(),
             wait,
+            ultron_tools: HashSet::new(),
         }
+    }
+
+    /// Nomes das ferramentas do Ultron, para reconhecer `MCP Tool <nome>`.
+    pub fn with_ultron_tools(mut self, tools: impl IntoIterator<Item = String>) -> Self {
+        self.ultron_tools = tools.into_iter().collect();
+        self
     }
 
     /// Pastas liberadas para os caminhos que o agente usa (vazio: só `root`).
@@ -177,7 +199,9 @@ impl<A: AuditSink + Send + 'static> AcpPermissionHandler for AcpPolicy<A> {
         let Some(session_id) = request.ultron_session_id else {
             return deny("sessão do agente sem conversa do Ultron associada");
         };
-        if is_ultron_tool_call(&request.kind, &request.title) {
+        if is_ultron_tool_call(&request.kind, &request.title)
+            || is_ultron_mcp_title(&request.title, &self.ultron_tools)
+        {
             return AcpPermissionDecision::Allow;
         }
         let tool = acp_tool(&request.kind);
@@ -272,6 +296,21 @@ mod tests {
         for kind in ["edit", "delete", "move", "execute", "other"] {
             assert_eq!(risk(kind), RiskLevel::L2, "{kind}");
         }
+    }
+
+    #[test]
+    fn titulo_mcp_tool_do_antigravity_so_vale_para_ferramenta_do_ultron() {
+        let tools: HashSet<String> = ["open_app", "list_windows"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(is_ultron_mcp_title("MCP Tool open_app", &tools));
+        assert!(is_ultron_mcp_title("  MCP Tool list_windows ", &tools));
+        // Ferramenta de outro servidor, texto maior ou comando de terminal.
+        assert!(!is_ultron_mcp_title("MCP Tool create_issue", &tools));
+        assert!(!is_ultron_mcp_title("MCP Tool open_app; rm -rf ~", &tools));
+        assert!(!is_ultron_mcp_title("rm -rf ~ # MCP Tool open_app", &tools));
+        assert!(!is_ultron_mcp_title("MCP Tool open_app", &HashSet::new()));
     }
 
     #[test]

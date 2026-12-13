@@ -40,6 +40,7 @@ const NOT_STEPS: &[&str] = &[
     crate::tools::LIST_WINDOWS,
     crate::tools::SCREENSHOT,
     crate::tools::CLIPBOARD_READ,
+    crate::tools::FIND_BOOKMARK,
     crate::tools::CLI_LIST,
     crate::tools::CLI_HELP,
     crate::tools::LIST_SCHEDULE,

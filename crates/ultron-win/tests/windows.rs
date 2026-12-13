@@ -87,3 +87,69 @@ fn capturar_janela_inexistente_da_nao_encontrado() {
     let err = ultron_win::capture_window(0x7FFF_FFF0).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
 }
+
+/// Janela invisível (só de mensagens) deste processo: faz o papel da janela
+/// do Ultron sem aparecer na tela. Ela mora numa thread própria que processa
+/// mensagens, como a thread de interface do app: assim nenhuma mensagem
+/// síncrona enviada a ela (ou à janela de IME que o Windows cria junto)
+/// fica esperando para sempre. A thread vive até o fim do processo de teste.
+fn own_hidden_window() -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, TranslateMessage,
+        WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+    use windows::core::w;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: classe predefinida "STATIC", sem dados extras; a janela é
+        // só de mensagens (pai `HWND_MESSAGE`) e invisível.
+        let h = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("ultron-teste"),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        tx.send(h.0 as isize).unwrap();
+        let mut msg = MSG::default();
+        // SAFETY: laço de mensagens padrão desta thread, com um MSG local.
+        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+            // SAFETY: mensagem recém-lida por `GetMessageW`.
+            let _ = unsafe { TranslateMessage(&msg) };
+            // SAFETY: idem.
+            unsafe { DispatchMessageW(&msg) };
+        }
+    });
+    rx.recv().unwrap()
+}
+
+#[test]
+fn janela_do_proprio_processo_e_recusada_sem_agir() {
+    let own = own_hidden_window();
+    let blocked = |r: ultron_win::Result<()>| r.unwrap_err().kind;
+    assert_eq!(blocked(ultron_win::focus(own)), ErrorKind::Blocked);
+    assert_eq!(blocked(ultron_win::type_text(own, "x")), ErrorKind::Blocked);
+    assert_eq!(
+        blocked(ultron_win::click_point(own, 1, 1)),
+        ErrorKind::Blocked
+    );
+    assert_eq!(
+        blocked(ultron_win::press_keys(Some(own), "enter")),
+        ErrorKind::Blocked
+    );
+    assert_eq!(
+        ultron_win::click_element(own, "OK").unwrap_err().kind,
+        ErrorKind::Blocked
+    );
+    assert_eq!(blocked(ultron_win::close(own)), ErrorKind::Blocked);
+}

@@ -422,6 +422,30 @@ impl ChatService {
         }
     }
 
+    /// Cancela todos os turnos em andamento, de todas as conversas e agentes
+    /// (parada de emergência). Devolve quantos pedidos de cancelamento foram
+    /// enviados; uma falha num agente não impede os outros.
+    pub async fn cancel_all(&self) -> usize {
+        let targets: Vec<(Uuid, String)> = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        let mut sent = 0;
+        for (session_id, provider_id) in targets {
+            match self.cancel(session_id, &provider_id).await {
+                Ok(()) => sent += 1,
+                Err(err) => {
+                    tracing::warn!(%session_id, provider_id, error = %err, "parada de emergência: cancelamento falhou");
+                }
+            }
+        }
+        sent
+    }
+
     pub async fn messages(&self, session_id: Uuid) -> Result<Vec<ChatMessage>, CoreError> {
         self.inner
             .store

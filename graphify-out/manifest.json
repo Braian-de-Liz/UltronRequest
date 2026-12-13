@@ -1,34 +1,33 @@
 {
   "Cargo.toml": {
-    "mtime": 1795969262.4631324,
-    "seen": 1795970539.5637176,
-    "ast_hash": "bd2674a6e8a3f74a2787805f1da13707",
-    "semantic_hash": "bd2674a6e8a3f74a2787805f1da13707",
-    "ast_empty": true
+    "mtime": 1796440625.6857164,
+    "seen": 1797198908.2197325,
+    "ast_hash": "24aded6857d3bf87692cefce245177b8",
+    "semantic_hash": "24aded6857d3bf87692cefce245177b8"
   },
   "crates/ultron-core/Cargo.toml": {
-    "mtime": 1795969309.146253,
-    "seen": 1795970539.5637176,
-    "ast_hash": "c9b5e846db2d70f29bd23a283e34fa29",
-    "semantic_hash": "c9b5e846db2d70f29bd23a283e34fa29"
+    "mtime": 1795991614.71751,
+    "seen": 1797198908.2197325,
+    "ast_hash": "15adbe8757afd6e2d348e02c7e86098e",
+    "semantic_hash": "15adbe8757afd6e2d348e02c7e86098e"
   },
   "crates/ultron-core/src/core.rs": {
-    "mtime": 1795969496.6528053,
-    "seen": 1795970539.5637176,
-    "ast_hash": "117025ba0ba4219539855f108bb833a8",
-    "semantic_hash": "117025ba0ba4219539855f108bb833a8"
+    "mtime": 1796440625.7258737,
+    "seen": 1797198908.2197325,
+    "ast_hash": "90dd52bb9da21bfda4fdc66a43ea480f",
+    "semantic_hash": "90dd52bb9da21bfda4fdc66a43ea480f"
   },
   "crates/ultron-core/src/error.rs": {
-    "mtime": 1795969334.786277,
-    "seen": 1795970539.5647185,
-    "ast_hash": "74ccb1869e33d08d948eb281b7fbd5a6",
-    "semantic_hash": "74ccb1869e33d08d948eb281b7fbd5a6"
+    "mtime": 1796440625.7258737,
+    "seen": 1797198908.2197325,
+    "ast_hash": "29a0ec7b06b2f1606c43e1f3308eea83",
+    "semantic_hash": "29a0ec7b06b2f1606c43e1f3308eea83"
   },
   "crates/ultron-core/src/lib.rs": {
-    "mtime": 1795969311.5374496,
-    "seen": 1795970539.5647185,
-    "ast_hash": "65706175eb1d3f358c318fe0f6b8e646",
-    "semantic_hash": "65706175eb1d3f358c318fe0f6b8e646"
+    "mtime": 1796440625.7268736,
+    "seen": 1797198908.2197325,
+    "ast_hash": "f05c10eebac182f87a955f8c87085c7c",
+    "semantic_hash": "f05c10eebac182f87a955f8c87085c7c"
   },
   "crates/ultron-core/src/logging.rs": {
     "mtime": 1795969348.3513894,
@@ -91,10 +90,10 @@
     "semantic_hash": "9d24737e154c8bb6867a0b80a915aa33"
   },
   "crates/ultron-events/src/types.rs": {
-    "mtime": 1795969037.308789,
-    "seen": 1795970539.5677178,
-    "ast_hash": "26d36b1d4aa7007de0a86198c413fca2",
-    "semantic_hash": "26d36b1d4aa7007de0a86198c413fca2"
+    "mtime": 1796954954.2118442,
+    "seen": 1797198908.2197325,
+    "ast_hash": "ac83c333dd55cc7f9bd2b9edea723aee",
+    "semantic_hash": "ac83c333dd55cc7f9bd2b9edea723aee"
   },
   "crates/ultron-storage/Cargo.toml": {
     "mtime": 1795969136.2888854,
@@ -109,28 +108,28 @@
     "semantic_hash": "6fc4a96821c15706c52c480ad657913d"
   },
   "crates/ultron-storage/src/lib.rs": {
-    "mtime": 1795969138.2709026,
-    "seen": 1795970539.5687177,
-    "ast_hash": "b839540f55ee53666538113744167c01",
-    "semantic_hash": "b839540f55ee53666538113744167c01"
+    "mtime": 1795970801.2703035,
+    "seen": 1797198908.2197325,
+    "ast_hash": "c9ecf3e1f82d8d9c530ed32eaaf03d1f",
+    "semantic_hash": "c9ecf3e1f82d8d9c530ed32eaaf03d1f"
   },
   "crates/ultron-storage/src/migrations.rs": {
-    "mtime": 1795969496.6718762,
-    "seen": 1795970539.5687177,
-    "ast_hash": "bea7cb84016b70f884dd0d9c89f95247",
-    "semantic_hash": "bea7cb84016b70f884dd0d9c89f95247"
+    "mtime": 1795970796.5045059,
+    "seen": 1797198908.2197325,
+    "ast_hash": "7656cb5da87243cf86dd0dd8643ae324",
+    "semantic_hash": "7656cb5da87243cf86dd0dd8643ae324"
   },
   "crates/ultron-storage/src/records.rs": {
-    "mtime": 1795969143.88668,
-    "seen": 1795970539.5687177,
-    "ast_hash": "8e3ad9e57bbb48cb1cfba1eda10daeca",
-    "semantic_hash": "8e3ad9e57bbb48cb1cfba1eda10daeca"
+    "mtime": 1795970800.5467284,
+    "seen": 1797198908.2197325,
+    "ast_hash": "716864bae6baa0cf0d3690ffb38d7c90",
+    "semantic_hash": "716864bae6baa0cf0d3690ffb38d7c90"
   },
   "crates/ultron-storage/src/store.rs": {
-    "mtime": 1795969496.6738749,
-    "seen": 1795970539.5687177,
-    "ast_hash": "2992a1c2f877d57b1830040125a093a3",
-    "semantic_hash": "2992a1c2f877d57b1830040125a093a3"
+    "mtime": 1795972981.592527,
+    "seen": 1797198908.2197325,
+    "ast_hash": "0478f11b1ce66217e198667ad4050e79",
+    "semantic_hash": "0478f11b1ce66217e198667ad4050e79"
   },
   "crates/ultron-storage/tests/store.rs": {
     "mtime": 1795969516.5901413,
@@ -139,21 +138,1239 @@
     "semantic_hash": "18004710d2cb846d4661a361f740acc5"
   },
   "crates/ultron-testkit/Cargo.toml": {
-    "mtime": 1795969299.1146383,
-    "seen": 1795970539.5697184,
-    "ast_hash": "463a14fb152c3df8614f11c8d3d69b5f",
-    "semantic_hash": "463a14fb152c3df8614f11c8d3d69b5f"
+    "mtime": 1795991615.7406876,
+    "seen": 1797198908.2197325,
+    "ast_hash": "84780ea4decb5db848e20c0eea4884b6",
+    "semantic_hash": "84780ea4decb5db848e20c0eea4884b6"
   },
   "crates/ultron-testkit/src/lib.rs": {
-    "mtime": 1795969449.75707,
-    "seen": 1795970539.5697184,
-    "ast_hash": "84cec4cd4ff7d12cb137a9f2187a3565",
-    "semantic_hash": "84cec4cd4ff7d12cb137a9f2187a3565"
+    "mtime": 1796954954.2179484,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d94f46c11e0d3a05ce16b4d6685a8923",
+    "semantic_hash": "d94f46c11e0d3a05ce16b4d6685a8923"
   },
   "resources/migrations/0001_init.sql": {
     "mtime": 1795969134.301944,
     "seen": 1795970539.5697184,
     "ast_hash": "0e2b76f439b94ec987a9385c605f0cab",
     "semantic_hash": "0e2b76f439b94ec987a9385c605f0cab"
+  },
+  "apps/desktop/package.json": {
+    "mtime": 1796954954.174894,
+    "seen": 1797198908.2197325,
+    "ast_hash": "e3c6089d9a04c5f789a84f45f91ffd83",
+    "semantic_hash": "e3c6089d9a04c5f789a84f45f91ffd83"
+  },
+  "apps/desktop/src-tauri/Cargo.toml": {
+    "mtime": 1796954954.1784542,
+    "seen": 1797198908.2197325,
+    "ast_hash": "633cc7a72e03e277bb81606d9cad1fd1",
+    "semantic_hash": "633cc7a72e03e277bb81606d9cad1fd1"
+  },
+  "apps/desktop/src-tauri/build.rs": {
+    "mtime": 1797092662.312028,
+    "seen": 1797198908.2197325,
+    "ast_hash": "48af8f08e39b73562f866d3a50b2e88a",
+    "semantic_hash": "48af8f08e39b73562f866d3a50b2e88a"
+  },
+  "apps/desktop/src-tauri/capabilities/default.json": {
+    "mtime": 1797034446.8948545,
+    "seen": 1797198908.2197325,
+    "ast_hash": "83f68f0a5689222ad867d2bbb7c8f106",
+    "semantic_hash": "83f68f0a5689222ad867d2bbb7c8f106"
+  },
+  "apps/desktop/src-tauri/src/main.rs": {
+    "mtime": 1797197711.2767901,
+    "seen": 1797198908.2197325,
+    "ast_hash": "92512ab0be4fd7897966f2579de3bc83",
+    "semantic_hash": "92512ab0be4fd7897966f2579de3bc83"
+  },
+  "apps/desktop/src-tauri/tauri.conf.json": {
+    "mtime": 1797093821.5756314,
+    "seen": 1797198908.2197325,
+    "ast_hash": "88fa8306f79c2d6c6b40bae01c8610e7",
+    "semantic_hash": "88fa8306f79c2d6c6b40bae01c8610e7"
+  },
+  "apps/desktop/src-tauri/tauri.installer.conf.json": {
+    "mtime": 1796954954.1805272,
+    "seen": 1797198908.2197325,
+    "ast_hash": "7543a86857f90bd795012e72462bc445",
+    "semantic_hash": "7543a86857f90bd795012e72462bc445"
+  },
+  "apps/desktop/src-tauri/tauri.installer.windows.conf.json": {
+    "mtime": 1796954954.1805272,
+    "seen": 1797198908.2197325,
+    "ast_hash": "ddf016a3a3935e99ab50a738f505b1e8",
+    "semantic_hash": "ddf016a3a3935e99ab50a738f505b1e8"
+  },
+  "apps/desktop/src/App.core.test.tsx": {
+    "mtime": 1797038981.1760762,
+    "seen": 1797198908.2197325,
+    "ast_hash": "5aa6dd0f820bddc89775d9069bbc0476",
+    "semantic_hash": "5aa6dd0f820bddc89775d9069bbc0476"
+  },
+  "apps/desktop/src/App.test.tsx": {
+    "mtime": 1796440625.6931567,
+    "seen": 1797198908.2197325,
+    "ast_hash": "ede33e647b7d1aae6a8e52d91de6eeb9",
+    "semantic_hash": "ede33e647b7d1aae6a8e52d91de6eeb9"
+  },
+  "apps/desktop/src/App.tsx": {
+    "mtime": 1797197736.3588564,
+    "seen": 1797198908.2197325,
+    "ast_hash": "fa6903062a6585e71db13f3af86f935a",
+    "semantic_hash": "fa6903062a6585e71db13f3af86f935a"
+  },
+  "apps/desktop/src/components/AgendaPanel.tsx": {
+    "mtime": 1797034446.8994358,
+    "seen": 1797198908.2197325,
+    "ast_hash": "50dad162f5234577fdc9c2bacbcbbbfd",
+    "semantic_hash": "50dad162f5234577fdc9c2bacbcbbbfd"
+  },
+  "apps/desktop/src/components/AgentMonitorPanel.tsx": {
+    "mtime": 1796440625.6946638,
+    "seen": 1797198908.2197325,
+    "ast_hash": "430d275e435487166e934d04e65e88a7",
+    "semantic_hash": "430d275e435487166e934d04e65e88a7"
+  },
+  "apps/desktop/src/components/ApprovalModal.tsx": {
+    "mtime": 1796954954.1837318,
+    "seen": 1797198908.2197325,
+    "ast_hash": "5a6ce565aee3622c4df8968cb848c7af",
+    "semantic_hash": "5a6ce565aee3622c4df8968cb848c7af"
+  },
+  "apps/desktop/src/components/FoldersPanel.tsx": {
+    "mtime": 1796440625.6956704,
+    "seen": 1797198908.2197325,
+    "ast_hash": "cad1eb97c18590c935e9b3c7c0c18806",
+    "semantic_hash": "cad1eb97c18590c935e9b3c7c0c18806"
+  },
+  "apps/desktop/src/components/KnowledgeGraph3D.tsx": {
+    "mtime": 1796501756.3984964,
+    "seen": 1797198908.2197325,
+    "ast_hash": "e64cab91419226b826b8a4d57032e866",
+    "semantic_hash": "e64cab91419226b826b8a4d57032e866"
+  },
+  "apps/desktop/src/components/McpServersPanel.tsx": {
+    "mtime": 1796954954.1837318,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a0bee2e0c9dc7c66c8867ac662966e7d",
+    "semantic_hash": "a0bee2e0c9dc7c66c8867ac662966e7d"
+  },
+  "apps/desktop/src/components/NeuralCoreScene.tsx": {
+    "mtime": 1796440625.69767,
+    "seen": 1797198908.2197325,
+    "ast_hash": "32f51c51b448e96c8c3c4901b6a563f2",
+    "semantic_hash": "32f51c51b448e96c8c3c4901b6a563f2"
+  },
+  "apps/desktop/src/components/ParticleModel.tsx": {
+    "mtime": 1796506134.2899456,
+    "seen": 1797198908.2197325,
+    "ast_hash": "88c6a4eb048737407c966a5eef3d36ec",
+    "semantic_hash": "88c6a4eb048737407c966a5eef3d36ec"
+  },
+  "apps/desktop/src/components/ProceduresPanel.tsx": {
+    "mtime": 1796954954.1848125,
+    "seen": 1797198908.2197325,
+    "ast_hash": "4aef5d469e804980db90abef3916d33a",
+    "semantic_hash": "4aef5d469e804980db90abef3916d33a"
+  },
+  "apps/desktop/src/components/TimelinePanel.tsx": {
+    "mtime": 1797034446.9004357,
+    "seen": 1797198908.2197325,
+    "ast_hash": "096572791ba5a2c9da73b120768d8cd2",
+    "semantic_hash": "096572791ba5a2c9da73b120768d8cd2"
+  },
+  "apps/desktop/src/effects/disintegrate.test.ts": {
+    "mtime": 1796440625.6986694,
+    "seen": 1797198908.2197325,
+    "ast_hash": "3d6a4280119320a8da795db4c359a63e",
+    "semantic_hash": "3d6a4280119320a8da795db4c359a63e"
+  },
+  "apps/desktop/src/effects/disintegrate.ts": {
+    "mtime": 1796440625.6996703,
+    "seen": 1797198908.2197325,
+    "ast_hash": "43132c38fa531fe0dfea95e774134673",
+    "semantic_hash": "43132c38fa531fe0dfea95e774134673"
+  },
+  "apps/desktop/src/effects/particleModel/coreState.test.ts": {
+    "mtime": 1796440625.7006702,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d5295264c84ffe2b3521657ce81825e4",
+    "semantic_hash": "d5295264c84ffe2b3521657ce81825e4"
+  },
+  "apps/desktop/src/effects/particleModel/coreState.ts": {
+    "mtime": 1796441972.2862592,
+    "seen": 1797198908.2197325,
+    "ast_hash": "0d19d5cdb563e15b9c18db5c080e7492",
+    "semantic_hash": "0d19d5cdb563e15b9c18db5c080e7492"
+  },
+  "apps/desktop/src/effects/particleModel/sampling.test.ts": {
+    "mtime": 1796440625.7011752,
+    "seen": 1797198908.2197325,
+    "ast_hash": "deefcc8acbd31ecb8df540eca675ecdc",
+    "semantic_hash": "deefcc8acbd31ecb8df540eca675ecdc"
+  },
+  "apps/desktop/src/effects/particleModel/sampling.ts": {
+    "mtime": 1796506134.2854376,
+    "seen": 1797198908.2197325,
+    "ast_hash": "dba550f8dd19fdcbdbea817aea3d64ae",
+    "semantic_hash": "dba550f8dd19fdcbdbea817aea3d64ae"
+  },
+  "apps/desktop/src/effects/particleModel/shaders.ts": {
+    "mtime": 1796506134.2889473,
+    "seen": 1797198908.2197325,
+    "ast_hash": "52f7c7178fcda43d77649c2d8cfcce41",
+    "semantic_hash": "52f7c7178fcda43d77649c2d8cfcce41"
+  },
+  "apps/desktop/src/main.tsx": {
+    "mtime": 1796005193.7525253,
+    "seen": 1797198908.2197325,
+    "ast_hash": "bf1e238f427b66d7e70719503f16c2b0",
+    "semantic_hash": "bf1e238f427b66d7e70719503f16c2b0"
+  },
+  "apps/desktop/src/services/backend.ts": {
+    "mtime": 1797038929.3240774,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a0c9c95352be3b347283a605423d5872",
+    "semantic_hash": "a0c9c95352be3b347283a605423d5872"
+  },
+  "apps/desktop/src/services/recorder.test.ts": {
+    "mtime": 1796855900.1833138,
+    "seen": 1797198908.2197325,
+    "ast_hash": "99658c343a6d481023cf3dba2b274943",
+    "semantic_hash": "99658c343a6d481023cf3dba2b274943"
+  },
+  "apps/desktop/src/services/recorder.ts": {
+    "mtime": 1796855900.1833138,
+    "seen": 1797198908.2197325,
+    "ast_hash": "1d70ea5dde653abc7b6ce5e5b4851476",
+    "semantic_hash": "1d70ea5dde653abc7b6ce5e5b4851476"
+  },
+  "apps/desktop/src/services/speech.test.ts": {
+    "mtime": 1796954954.1868117,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d555fa4478e3c0dfc7e24fb9096fef17",
+    "semantic_hash": "d555fa4478e3c0dfc7e24fb9096fef17"
+  },
+  "apps/desktop/src/services/speech.ts": {
+    "mtime": 1796954954.1868117,
+    "seen": 1797198908.2197325,
+    "ast_hash": "b910bc0a380e8d0e99b89d12f4760648",
+    "semantic_hash": "b910bc0a380e8d0e99b89d12f4760648"
+  },
+  "apps/desktop/src/services/ultronBridge.test.ts": {
+    "mtime": 1796440625.7046888,
+    "seen": 1797198908.2197325,
+    "ast_hash": "ed7e65f95a8088f356657d39013d02a3",
+    "semantic_hash": "ed7e65f95a8088f356657d39013d02a3"
+  },
+  "apps/desktop/src/services/ultronBridge.ts": {
+    "mtime": 1796440625.7046888,
+    "seen": 1797198908.2197325,
+    "ast_hash": "41bd875b1dbd05d74536bf97b540227c",
+    "semantic_hash": "41bd875b1dbd05d74536bf97b540227c"
+  },
+  "apps/desktop/src/stores/types.ts": {
+    "mtime": 1797197736.356347,
+    "seen": 1797198908.2197325,
+    "ast_hash": "582f6fa1d789c3614936bd193c474295",
+    "semantic_hash": "582f6fa1d789c3614936bd193c474295"
+  },
+  "apps/desktop/src/stores/useCoreStore.ts": {
+    "mtime": 1797197736.3578517,
+    "seen": 1797198908.2197325,
+    "ast_hash": "217038306b28ca1e01dbfd1f7ff25e2a",
+    "semantic_hash": "217038306b28ca1e01dbfd1f7ff25e2a"
+  },
+  "apps/desktop/src/stores/useDemoStore.ts": {
+    "mtime": 1797197736.356347,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a7d37295621e235e6045ec08164c8336",
+    "semantic_hash": "a7d37295621e235e6045ec08164c8336"
+  },
+  "apps/desktop/src/stores/useUltronStore.ts": {
+    "mtime": 1796440625.7076967,
+    "seen": 1797198908.2197325,
+    "ast_hash": "4c9faafe714572bd752c7ba361ab26ae",
+    "semantic_hash": "4c9faafe714572bd752c7ba361ab26ae"
+  },
+  "apps/desktop/src/test/dom.ts": {
+    "mtime": 1796440625.7086968,
+    "seen": 1797198908.2197325,
+    "ast_hash": "5a3e4957b5378a82e7643c8c77693eb7",
+    "semantic_hash": "5a3e4957b5378a82e7643c8c77693eb7"
+  },
+  "apps/desktop/src/test/jest-dom.d.ts": {
+    "mtime": 1796440625.7086968,
+    "seen": 1797198908.2197325,
+    "ast_hash": "1adbff7ea784b6149fc91323aecac889",
+    "semantic_hash": "1adbff7ea784b6149fc91323aecac889"
+  },
+  "apps/desktop/src/test/setup.ts": {
+    "mtime": 1796440625.7096975,
+    "seen": 1797198908.2197325,
+    "ast_hash": "7a86ec9ee1c3780bfa2c39b63668983c",
+    "semantic_hash": "7a86ec9ee1c3780bfa2c39b63668983c"
+  },
+  "apps/desktop/src/types/ultron.ts": {
+    "mtime": 1796954954.191316,
+    "seen": 1797198908.2197325,
+    "ast_hash": "17542604fda3369298ce005842f56322",
+    "semantic_hash": "17542604fda3369298ce005842f56322"
+  },
+  "apps/desktop/tsconfig.json": {
+    "mtime": 1796440625.711199,
+    "seen": 1797198908.2197325,
+    "ast_hash": "6eb67fc133888ae6bc9c70964d0c6b2b",
+    "semantic_hash": "6eb67fc133888ae6bc9c70964d0c6b2b"
+  },
+  "apps/desktop/vite.config.ts": {
+    "mtime": 1797093821.5766318,
+    "seen": 1797198908.2197325,
+    "ast_hash": "fabfdb8d1356e1ce9eebff3148224900",
+    "semantic_hash": "fabfdb8d1356e1ce9eebff3148224900"
+  },
+  "crates/ultron-app/Cargo.toml": {
+    "mtime": 1796954954.1928267,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d06c54b61bce204e554cf709f839dc3c",
+    "semantic_hash": "d06c54b61bce204e554cf709f839dc3c"
+  },
+  "crates/ultron-app/src/acp_policy.rs": {
+    "mtime": 1797198711.0271387,
+    "seen": 1797198908.2197325,
+    "ast_hash": "585e1cb91d1c60907b3bdb2d6a2b12b9",
+    "semantic_hash": "585e1cb91d1c60907b3bdb2d6a2b12b9"
+  },
+  "crates/ultron-app/src/agenda.rs": {
+    "mtime": 1796954954.1928267,
+    "seen": 1797198908.2197325,
+    "ast_hash": "5dc6e3e1a67360fb4453f7591c925a89",
+    "semantic_hash": "5dc6e3e1a67360fb4453f7591c925a89"
+  },
+  "crates/ultron-app/src/app.rs": {
+    "mtime": 1797198711.0281377,
+    "seen": 1797198908.2197325,
+    "ast_hash": "721fc4a0a8976ca020956d217f2cfb4b",
+    "semantic_hash": "721fc4a0a8976ca020956d217f2cfb4b"
+  },
+  "crates/ultron-app/src/approval_server.rs": {
+    "mtime": 1796954954.1943364,
+    "seen": 1797198908.2197325,
+    "ast_hash": "88863d7c95b529a1ef3050761b83fbb2",
+    "semantic_hash": "88863d7c95b529a1ef3050761b83fbb2"
+  },
+  "crates/ultron-app/src/approvals.rs": {
+    "mtime": 1797197634.1974263,
+    "seen": 1797198908.2197325,
+    "ast_hash": "5509839f45b39a9dba80cc06b21cce3e",
+    "semantic_hash": "5509839f45b39a9dba80cc06b21cce3e"
+  },
+  "crates/ultron-app/src/bin/ultron-bridge.rs": {
+    "mtime": 1796440625.716227,
+    "seen": 1797198908.2197325,
+    "ast_hash": "cef8d096a8f910ec5f20603be267a141",
+    "semantic_hash": "cef8d096a8f910ec5f20603be267a141"
+  },
+  "crates/ultron-app/src/cli_anything.rs": {
+    "mtime": 1796954954.1963465,
+    "seen": 1797198908.2197325,
+    "ast_hash": "4254a71f458fbae26caff71f3ac986a6",
+    "semantic_hash": "4254a71f458fbae26caff71f3ac986a6"
+  },
+  "crates/ultron-app/src/commands.rs": {
+    "mtime": 1797197599.1643002,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a03a043e84ed49936c4a0e61722cd5de",
+    "semantic_hash": "a03a043e84ed49936c4a0e61722cd5de"
+  },
+  "crates/ultron-app/src/config.rs": {
+    "mtime": 1797197705.2944725,
+    "seen": 1797198908.2197325,
+    "ast_hash": "f237dc41148dfa14d60287e59655a850",
+    "semantic_hash": "f237dc41148dfa14d60287e59655a850"
+  },
+  "crates/ultron-app/src/dto.rs": {
+    "mtime": 1797197599.1633005,
+    "seen": 1797198908.2197325,
+    "ast_hash": "00f190c32168587f67ea574ea438513a",
+    "semantic_hash": "00f190c32168587f67ea574ea438513a"
+  },
+  "crates/ultron-app/src/external_mcp.rs": {
+    "mtime": 1796954954.1983466,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d5421d8f7ce9800ae0161e2cdf887a01",
+    "semantic_hash": "d5421d8f7ce9800ae0161e2cdf887a01"
+  },
+  "crates/ultron-app/src/gateway.rs": {
+    "mtime": 1797093821.5816383,
+    "seen": 1797198908.2197325,
+    "ast_hash": "b2359bec72caa75478e4358016fe20ce",
+    "semantic_hash": "b2359bec72caa75478e4358016fe20ce"
+  },
+  "crates/ultron-app/src/lib.rs": {
+    "mtime": 1797038756.364357,
+    "seen": 1797198908.2197325,
+    "ast_hash": "364059c98808db5d063bd961b05c1c1e",
+    "semantic_hash": "364059c98808db5d063bd961b05c1c1e"
+  },
+  "crates/ultron-app/src/memory.rs": {
+    "mtime": 1796954954.2009895,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a36dfd5a1ea32e7f95d16984fe550a4b",
+    "semantic_hash": "a36dfd5a1ea32e7f95d16984fe550a4b"
+  },
+  "crates/ultron-app/src/piper_setup.rs": {
+    "mtime": 1797093821.582884,
+    "seen": 1797198908.2197325,
+    "ast_hash": "1164e8775ae3beefda64c972c83fa43a",
+    "semantic_hash": "1164e8775ae3beefda64c972c83fa43a"
+  },
+  "crates/ultron-app/src/procedures.rs": {
+    "mtime": 1796954954.2009895,
+    "seen": 1797198908.2197325,
+    "ast_hash": "7532d5e1317eac4bdf4ccfbf2ad84f24",
+    "semantic_hash": "7532d5e1317eac4bdf4ccfbf2ad84f24"
+  },
+  "crates/ultron-app/src/process.rs": {
+    "mtime": 1796954954.201859,
+    "seen": 1797198908.2197325,
+    "ast_hash": "da6536afde42e6a42307aea575911df1",
+    "semantic_hash": "da6536afde42e6a42307aea575911df1"
+  },
+  "crates/ultron-app/src/recall.rs": {
+    "mtime": 1796954954.201859,
+    "seen": 1797198908.2197325,
+    "ast_hash": "0afe1d95699552d9bfac832811a80a6b",
+    "semantic_hash": "0afe1d95699552d9bfac832811a80a6b"
+  },
+  "crates/ultron-app/src/scope.rs": {
+    "mtime": 1796440625.7198594,
+    "seen": 1797198908.2197325,
+    "ast_hash": "24cb1d3355a3018cc2481cd6acc9648f",
+    "semantic_hash": "24cb1d3355a3018cc2481cd6acc9648f"
+  },
+  "crates/ultron-app/src/timeline.rs": {
+    "mtime": 1797037651.259923,
+    "seen": 1797198908.2197325,
+    "ast_hash": "f5535a94b501d4b53a7ad2d249026ed7",
+    "semantic_hash": "f5535a94b501d4b53a7ad2d249026ed7"
+  },
+  "crates/ultron-app/src/tools.rs": {
+    "mtime": 1797197582.705331,
+    "seen": 1797198908.2197325,
+    "ast_hash": "2d9e00ed90e671ce6b50b246a56d6ac7",
+    "semantic_hash": "2d9e00ed90e671ce6b50b246a56d6ac7"
+  },
+  "crates/ultron-app/src/voice.rs": {
+    "mtime": 1797038756.415416,
+    "seen": 1797198908.2197325,
+    "ast_hash": "71931d5482d9843ed47fb3c059c972e3",
+    "semantic_hash": "71931d5482d9843ed47fb3c059c972e3"
+  },
+  "crates/ultron-app/src/voice_setup.rs": {
+    "mtime": 1797038634.6902835,
+    "seen": 1797198908.2197325,
+    "ast_hash": "056d2e1047c8a20ad17aa163b0948d60",
+    "semantic_hash": "056d2e1047c8a20ad17aa163b0948d60"
+  },
+  "crates/ultron-app/tests/acp_agents.rs": {
+    "mtime": 1796855900.195577,
+    "seen": 1797198908.2197325,
+    "ast_hash": "fbf24dbf91195b403b4600cc0df5f1be",
+    "semantic_hash": "fbf24dbf91195b403b4600cc0df5f1be"
+  },
+  "crates/ultron-app/tests/app.rs": {
+    "mtime": 1797197683.2249615,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d8dbb6b8cc9671897d018a6ac6fc0e76",
+    "semantic_hash": "d8dbb6b8cc9671897d018a6ac6fc0e76"
+  },
+  "crates/ultron-app/tests/chrome_policy.rs": {
+    "mtime": 1797198711.0296433,
+    "seen": 1797198908.2197325,
+    "ast_hash": "53db09e0c44c3be3b3a1b07b98c30a58",
+    "semantic_hash": "53db09e0c44c3be3b3a1b07b98c30a58"
+  },
+  "crates/ultron-app/tests/cli_anything.rs": {
+    "mtime": 1796440625.721869,
+    "seen": 1797198908.2197325,
+    "ast_hash": "dab2951fce503a92789d11a787971a05",
+    "semantic_hash": "dab2951fce503a92789d11a787971a05"
+  },
+  "crates/ultron-app/tests/external_mcp.rs": {
+    "mtime": 1796954954.206309,
+    "seen": 1797198908.2197325,
+    "ast_hash": "f0bbfb9554af54a25b2266743dbd27ec",
+    "semantic_hash": "f0bbfb9554af54a25b2266743dbd27ec"
+  },
+  "crates/ultron-app/tests/live.rs": {
+    "mtime": 1796440625.7228694,
+    "seen": 1797198908.2197325,
+    "ast_hash": "598085d026baa22e95b0cbe48e176b39",
+    "semantic_hash": "598085d026baa22e95b0cbe48e176b39"
+  },
+  "crates/ultron-app/tests/screen.rs": {
+    "mtime": 1796440625.7228694,
+    "seen": 1797198908.2197325,
+    "ast_hash": "8ed40a59344bfa3ad23dfa88081f467b",
+    "semantic_hash": "8ed40a59344bfa3ad23dfa88081f467b"
+  },
+  "crates/ultron-app/tests/system.rs": {
+    "mtime": 1796954954.206309,
+    "seen": 1797198908.2197325,
+    "ast_hash": "113410953a457d456ee3a4373e7e9d00",
+    "semantic_hash": "113410953a457d456ee3a4373e7e9d00"
+  },
+  "crates/ultron-app/tests/tts_engine.rs": {
+    "mtime": 1797039008.698251,
+    "seen": 1797198908.2197325,
+    "ast_hash": "fd1c687ad6498e41bc550123586e7f17",
+    "semantic_hash": "fd1c687ad6498e41bc550123586e7f17"
+  },
+  "crates/ultron-app/tests/voice_setup.rs": {
+    "mtime": 1796954954.206309,
+    "seen": 1797198908.2197325,
+    "ast_hash": "1128202bd80c4f71d611f4e52bc941a6",
+    "semantic_hash": "1128202bd80c4f71d611f4e52bc941a6"
+  },
+  "crates/ultron-core/src/approval.rs": {
+    "mtime": 1796954954.2073176,
+    "seen": 1797198908.2197325,
+    "ast_hash": "b12011a8ebee9025b5d84f99f6afd05a",
+    "semantic_hash": "b12011a8ebee9025b5d84f99f6afd05a"
+  },
+  "crates/ultron-core/src/chat.rs": {
+    "mtime": 1797197570.8686123,
+    "seen": 1797198908.2197325,
+    "ast_hash": "ae4ce3c08811224ec26cc0107cfac4b4",
+    "semantic_hash": "ae4ce3c08811224ec26cc0107cfac4b4"
+  },
+  "crates/ultron-core/src/context.rs": {
+    "mtime": 1796440625.7248738,
+    "seen": 1797198908.2197325,
+    "ast_hash": "5a190c441c1aaae3503066f91a837fcc",
+    "semantic_hash": "5a190c441c1aaae3503066f91a837fcc"
+  },
+  "crates/ultron-core/src/ecosystem.rs": {
+    "mtime": 1796002600.0706792,
+    "seen": 1797198908.2197325,
+    "ast_hash": "b68c22e994e5d28a9b1538cb0714815f",
+    "semantic_hash": "b68c22e994e5d28a9b1538cb0714815f"
+  },
+  "crates/ultron-core/src/intelligence.rs": {
+    "mtime": 1796004867.5678816,
+    "seen": 1797198908.2197325,
+    "ast_hash": "8b64acb8202f08a86a251974952dc965",
+    "semantic_hash": "8b64acb8202f08a86a251974952dc965"
+  },
+  "crates/ultron-core/src/native.rs": {
+    "mtime": 1797190922.426113,
+    "seen": 1797198908.2197325,
+    "ast_hash": "499b6a418210bc7f733e6be4c5c780c9",
+    "semantic_hash": "499b6a418210bc7f733e6be4c5c780c9"
+  },
+  "crates/ultron-core/src/tools.rs": {
+    "mtime": 1796440625.7278736,
+    "seen": 1797198908.2197325,
+    "ast_hash": "ba6f18af91b0d2fe834aa3b00a91653d",
+    "semantic_hash": "ba6f18af91b0d2fe834aa3b00a91653d"
+  },
+  "crates/ultron-core/tests/chat.rs": {
+    "mtime": 1796440625.7284575,
+    "seen": 1797198908.2197325,
+    "ast_hash": "3821ddbf3f78f60493f7214f8be4d4cd",
+    "semantic_hash": "3821ddbf3f78f60493f7214f8be4d4cd"
+  },
+  "crates/ultron-core/tests/claude_code.rs": {
+    "mtime": 1795990435.8392558,
+    "seen": 1797198908.2197325,
+    "ast_hash": "22c0bda54725a7b13c10d1317976fc6b",
+    "semantic_hash": "22c0bda54725a7b13c10d1317976fc6b"
+  },
+  "crates/ultron-core/tests/ecosystem.rs": {
+    "mtime": 1796002680.859138,
+    "seen": 1797198908.2197325,
+    "ast_hash": "02e2d599c1b9a7f30ec9c1f70efe98cb",
+    "semantic_hash": "02e2d599c1b9a7f30ec9c1f70efe98cb"
+  },
+  "crates/ultron-core/tests/intelligence.rs": {
+    "mtime": 1796004933.9843273,
+    "seen": 1797198908.2197325,
+    "ast_hash": "fe78a67582b31b3ca6adedd5b3a8fe4d",
+    "semantic_hash": "fe78a67582b31b3ca6adedd5b3a8fe4d"
+  },
+  "crates/ultron-core/tests/native.rs": {
+    "mtime": 1797190933.367477,
+    "seen": 1797198908.2197325,
+    "ast_hash": "0e7fa257a46b2a616c146f4e8fbf58de",
+    "semantic_hash": "0e7fa257a46b2a616c146f4e8fbf58de"
+  },
+  "crates/ultron-desktop/Cargo.toml": {
+    "mtime": 1796954954.2088268,
+    "seen": 1797198908.2197325,
+    "ast_hash": "261bba290f69413803dc12da761002a4",
+    "semantic_hash": "261bba290f69413803dc12da761002a4"
+  },
+  "crates/ultron-desktop/src/browser.rs": {
+    "mtime": 1796003685.2084687,
+    "seen": 1797198908.2197325,
+    "ast_hash": "3afdae620eb8c73356746c7fbf7d38ca",
+    "semantic_hash": "3afdae620eb8c73356746c7fbf7d38ca"
+  },
+  "crates/ultron-desktop/src/error.rs": {
+    "mtime": 1797190851.073696,
+    "seen": 1797198908.2197325,
+    "ast_hash": "aa43096727bc28fe68c06cd33ca5c243",
+    "semantic_hash": "aa43096727bc28fe68c06cd33ca5c243"
+  },
+  "crates/ultron-desktop/src/helpers/atspi_click.py": {
+    "mtime": 1796440625.731856,
+    "seen": 1797198908.2197325,
+    "ast_hash": "0f858dff857681189e0a593182b08a97",
+    "semantic_hash": "0f858dff857681189e0a593182b08a97"
+  },
+  "crates/ultron-desktop/src/ladder.rs": {
+    "mtime": 1796003668.205703,
+    "seen": 1797198908.2197325,
+    "ast_hash": "bce3e88229fb7c080746d6c9c74ef575",
+    "semantic_hash": "bce3e88229fb7c080746d6c9c74ef575"
+  },
+  "crates/ultron-desktop/src/lib.rs": {
+    "mtime": 1797037713.811314,
+    "seen": 1797198908.2197325,
+    "ast_hash": "27f5e33abc40dbe2d1da5697630d86a6",
+    "semantic_hash": "27f5e33abc40dbe2d1da5697630d86a6"
+  },
+  "crates/ultron-desktop/src/native_os.rs": {
+    "mtime": 1797194086.043831,
+    "seen": 1797198908.2197325,
+    "ast_hash": "eb0fac027793255afb4c730e0e877699",
+    "semantic_hash": "eb0fac027793255afb4c730e0e877699"
+  },
+  "crates/ultron-desktop/src/os.rs": {
+    "mtime": 1797190892.8024774,
+    "seen": 1797198908.2197325,
+    "ast_hash": "83d29c124db9e887e049902b8de26af7",
+    "semantic_hash": "83d29c124db9e887e049902b8de26af7"
+  },
+  "crates/ultron-desktop/src/procedures.rs": {
+    "mtime": 1796003668.2087047,
+    "seen": 1797198908.2197325,
+    "ast_hash": "7c76f5a5264f881dc89d136ab810a854",
+    "semantic_hash": "7c76f5a5264f881dc89d136ab810a854"
+  },
+  "crates/ultron-desktop/src/screen.rs": {
+    "mtime": 1796440625.733856,
+    "seen": 1797198908.2197325,
+    "ast_hash": "ec4d4462a937ef4ea9246d99db065d75",
+    "semantic_hash": "ec4d4462a937ef4ea9246d99db065d75"
+  },
+  "crates/ultron-desktop/src/system.rs": {
+    "mtime": 1796954954.210844,
+    "seen": 1797198908.2197325,
+    "ast_hash": "957c6d0ebe19a96c5d3cbae3d64949b8",
+    "semantic_hash": "957c6d0ebe19a96c5d3cbae3d64949b8"
+  },
+  "crates/ultron-desktop/tests/desktop.rs": {
+    "mtime": 1796003668.2128334,
+    "seen": 1797198908.2197325,
+    "ast_hash": "53dd25805a989d41701d6b5ca42781cb",
+    "semantic_hash": "53dd25805a989d41701d6b5ca42781cb"
+  },
+  "crates/ultron-desktop/tests/fixtures/janela_teste.py": {
+    "mtime": 1796440625.734862,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a5999ea3742c687dd5040baa5ffa312f",
+    "semantic_hash": "a5999ea3742c687dd5040baa5ffa312f"
+  },
+  "crates/ultron-desktop/tests/real_desktop.rs": {
+    "mtime": 1796440625.734862,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d1ef15d3aeb3498e382d5c39651575b2",
+    "semantic_hash": "d1ef15d3aeb3498e382d5c39651575b2"
+  },
+  "crates/ultron-mcp/Cargo.toml": {
+    "mtime": 1796002567.926423,
+    "seen": 1797198908.2197325,
+    "ast_hash": "61412883c5451899533eb0d82e2fbf25",
+    "semantic_hash": "61412883c5451899533eb0d82e2fbf25"
+  },
+  "crates/ultron-mcp/src/bin/ultron-mcp.rs": {
+    "mtime": 1795972981.5599854,
+    "seen": 1797198908.2197325,
+    "ast_hash": "dd02c0a9995b4768860f9ff2c3b4a249",
+    "semantic_hash": "dd02c0a9995b4768860f9ff2c3b4a249"
+  },
+  "crates/ultron-mcp/src/client.rs": {
+    "mtime": 1796954954.212844,
+    "seen": 1797198908.2197325,
+    "ast_hash": "126d7a330df9077aad07958c59c2c369",
+    "semantic_hash": "126d7a330df9077aad07958c59c2c369"
+  },
+  "crates/ultron-mcp/src/lib.rs": {
+    "mtime": 1796954954.212844,
+    "seen": 1797198908.2197325,
+    "ast_hash": "fb39d31347beed04aa3f5b61cee549cf",
+    "semantic_hash": "fb39d31347beed04aa3f5b61cee549cf"
+  },
+  "crates/ultron-mcp/src/loopback.rs": {
+    "mtime": 1796002680.8773532,
+    "seen": 1797198908.2197325,
+    "ast_hash": "f4ef3988b2f0d2a562164e47a36af463",
+    "semantic_hash": "f4ef3988b2f0d2a562164e47a36af463"
+  },
+  "crates/ultron-mcp/src/scope.rs": {
+    "mtime": 1795972765.4060583,
+    "seen": 1797198908.2197325,
+    "ast_hash": "1feb12af460320d6e0dc544619ab4a29",
+    "semantic_hash": "1feb12af460320d6e0dc544619ab4a29"
+  },
+  "crates/ultron-mcp/src/server.rs": {
+    "mtime": 1795972986.9543822,
+    "seen": 1797198908.2197325,
+    "ast_hash": "af97eca4074533de1999934bafb4baf2",
+    "semantic_hash": "af97eca4074533de1999934bafb4baf2"
+  },
+  "crates/ultron-mcp/src/tools.rs": {
+    "mtime": 1796855900.1995823,
+    "seen": 1797198908.2197325,
+    "ast_hash": "2f6d202124145399ea91e7b62421d883",
+    "semantic_hash": "2f6d202124145399ea91e7b62421d883"
+  },
+  "crates/ultron-mcp/tests/binary.rs": {
+    "mtime": 1795972973.8765652,
+    "seen": 1797198908.2197325,
+    "ast_hash": "96a9d8481df2dcefb1b31bedf616012f",
+    "semantic_hash": "96a9d8481df2dcefb1b31bedf616012f"
+  },
+  "crates/ultron-mcp/tests/ecosystem.rs": {
+    "mtime": 1796002702.837082,
+    "seen": 1797198908.2197325,
+    "ast_hash": "aa464e852b0d6c013d2a8ff259affe0a",
+    "semantic_hash": "aa464e852b0d6c013d2a8ff259affe0a"
+  },
+  "crates/ultron-mcp/tests/server.rs": {
+    "mtime": 1795972981.572963,
+    "seen": 1797198908.2197325,
+    "ast_hash": "36bc110bb6d39580a3afbe8596da85f3",
+    "semantic_hash": "36bc110bb6d39580a3afbe8596da85f3"
+  },
+  "crates/ultron-memory/Cargo.toml": {
+    "mtime": 1796002811.4818537,
+    "seen": 1797198908.2197325,
+    "ast_hash": "b3315de6d2e64c5058dcec1e1dc9808e",
+    "semantic_hash": "b3315de6d2e64c5058dcec1e1dc9808e"
+  },
+  "crates/ultron-memory/src/engine.rs": {
+    "mtime": 1795992426.0765486,
+    "seen": 1797198908.2197325,
+    "ast_hash": "bd6dc346ccf81fc5946321bafc28f5d8",
+    "semantic_hash": "bd6dc346ccf81fc5946321bafc28f5d8"
+  },
+  "crates/ultron-memory/src/error.rs": {
+    "mtime": 1796002812.6747305,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a2d7644593d7b6628c858853b7c10fb5",
+    "semantic_hash": "a2d7644593d7b6628c858853b7c10fb5"
+  },
+  "crates/ultron-memory/src/graphify.rs": {
+    "mtime": 1796002852.1138537,
+    "seen": 1797198908.2197325,
+    "ast_hash": "73ea5d1f12c29e661f17de440f18ddd5",
+    "semantic_hash": "73ea5d1f12c29e661f17de440f18ddd5"
+  },
+  "crates/ultron-memory/src/knowledge.rs": {
+    "mtime": 1796002851.0291767,
+    "seen": 1797198908.2197325,
+    "ast_hash": "3a04044172bda690b09b653d9a4c1159",
+    "semantic_hash": "3a04044172bda690b09b653d9a4c1159"
+  },
+  "crates/ultron-memory/src/lib.rs": {
+    "mtime": 1796002871.6900313,
+    "seen": 1797198908.2197325,
+    "ast_hash": "3870503ed20dc9ba4b638d5c764e65b2",
+    "semantic_hash": "3870503ed20dc9ba4b638d5c764e65b2"
+  },
+  "crates/ultron-memory/src/markdown.rs": {
+    "mtime": 1795992426.0795448,
+    "seen": 1797198908.2197325,
+    "ast_hash": "4d05d4b0b7376267ba2de05407c3ffb7",
+    "semantic_hash": "4d05d4b0b7376267ba2de05407c3ffb7"
+  },
+  "crates/ultron-memory/src/vault.rs": {
+    "mtime": 1797037885.6235473,
+    "seen": 1797198908.2197325,
+    "ast_hash": "8c7ae67ceb2c86d68d2e391d8b640a32",
+    "semantic_hash": "8c7ae67ceb2c86d68d2e391d8b640a32"
+  },
+  "crates/ultron-memory/tests/knowledge.rs": {
+    "mtime": 1796002950.8085506,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a6145c6e65e088a2c3253b22e8df3055",
+    "semantic_hash": "a6145c6e65e088a2c3253b22e8df3055"
+  },
+  "crates/ultron-memory/tests/memory.rs": {
+    "mtime": 1797037870.7827682,
+    "seen": 1797198908.2197325,
+    "ast_hash": "2510297d17a9bfebaa5b936c1e98ae53",
+    "semantic_hash": "2510297d17a9bfebaa5b936c1e98ae53"
+  },
+  "crates/ultron-providers/Cargo.toml": {
+    "mtime": 1796440625.7358606,
+    "seen": 1797198908.2197325,
+    "ast_hash": "9470ec3428da9a2c81620d2d67ddd575",
+    "semantic_hash": "9470ec3428da9a2c81620d2d67ddd575"
+  },
+  "crates/ultron-providers/src/acp.rs": {
+    "mtime": 1796954954.2138424,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a42fcaeb4c737d5b94f035677a656501",
+    "semantic_hash": "a42fcaeb4c737d5b94f035677a656501"
+  },
+  "crates/ultron-providers/src/agent.rs": {
+    "mtime": 1796440625.7378602,
+    "seen": 1797198908.2197325,
+    "ast_hash": "f28885ab5728be312cc0d0f6a6696f84",
+    "semantic_hash": "f28885ab5728be312cc0d0f6a6696f84"
+  },
+  "crates/ultron-providers/src/claude_code.rs": {
+    "mtime": 1796954954.215029,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d3feb56751bad2b1e524854927e11d77",
+    "semantic_hash": "d3feb56751bad2b1e524854927e11d77"
+  },
+  "crates/ultron-providers/src/http.rs": {
+    "mtime": 1796440625.7388608,
+    "seen": 1797198908.2197325,
+    "ast_hash": "9a3382bc6ea5e8f7f60466fd12aee4a0",
+    "semantic_hash": "9a3382bc6ea5e8f7f60466fd12aee4a0"
+  },
+  "crates/ultron-providers/src/launch.rs": {
+    "mtime": 1796954954.2159438,
+    "seen": 1797198908.2197325,
+    "ast_hash": "76327ee63924aa84f1f0c1abee44fe80",
+    "semantic_hash": "76327ee63924aa84f1f0c1abee44fe80"
+  },
+  "crates/ultron-providers/src/lib.rs": {
+    "mtime": 1796954954.2159438,
+    "seen": 1797198908.2197325,
+    "ast_hash": "e8b47b04ee1919565644bdcb61bf1da4",
+    "semantic_hash": "e8b47b04ee1919565644bdcb61bf1da4"
+  },
+  "crates/ultron-providers/src/llm.rs": {
+    "mtime": 1796440625.7398605,
+    "seen": 1797198908.2197325,
+    "ast_hash": "e10b0cf74ad9948cbf8845691d44e82e",
+    "semantic_hash": "e10b0cf74ad9948cbf8845691d44e82e"
+  },
+  "crates/ultron-providers/src/sse.rs": {
+    "mtime": 1796440625.7408605,
+    "seen": 1797198908.2197325,
+    "ast_hash": "00204a671ab688f55e6c6c4a2f912e27",
+    "semantic_hash": "00204a671ab688f55e6c6c4a2f912e27"
+  },
+  "crates/ultron-providers/tests/acp.rs": {
+    "mtime": 1796440625.7413688,
+    "seen": 1797198908.2197325,
+    "ast_hash": "32d2799b5eff939fd47018e5cb21f2cf",
+    "semantic_hash": "32d2799b5eff939fd47018e5cb21f2cf"
+  },
+  "crates/ultron-providers/tests/claude_code.rs": {
+    "mtime": 1795974609.553475,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a7c4863864102c0acdcae345f23d8441",
+    "semantic_hash": "a7c4863864102c0acdcae345f23d8441"
+  },
+  "crates/ultron-providers/tests/http.rs": {
+    "mtime": 1796440625.7413688,
+    "seen": 1797198908.2197325,
+    "ast_hash": "6cca9595634f1594a55bd67255146de3",
+    "semantic_hash": "6cca9595634f1594a55bd67255146de3"
+  },
+  "crates/ultron-providers/tests/sse.rs": {
+    "mtime": 1795991890.986325,
+    "seen": 1797198908.2197325,
+    "ast_hash": "55770cd7e3f155717e387c9035706de0",
+    "semantic_hash": "55770cd7e3f155717e387c9035706de0"
+  },
+  "crates/ultron-security/Cargo.toml": {
+    "mtime": 1795974462.3365135,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a1daad84bb8f38540f7edca70d67e4de",
+    "semantic_hash": "a1daad84bb8f38540f7edca70d67e4de"
+  },
+  "crates/ultron-security/src/approval.rs": {
+    "mtime": 1795974508.2970169,
+    "seen": 1797198908.2197325,
+    "ast_hash": "2e5bf98ccfed6a80cb03d94e008f3790",
+    "semantic_hash": "2e5bf98ccfed6a80cb03d94e008f3790"
+  },
+  "crates/ultron-security/src/audit.rs": {
+    "mtime": 1795974514.222333,
+    "seen": 1797198908.2197325,
+    "ast_hash": "582564c1fce9e8f6ce860331676c5784",
+    "semantic_hash": "582564c1fce9e8f6ce860331676c5784"
+  },
+  "crates/ultron-security/src/bin/ultron-hook.rs": {
+    "mtime": 1796855900.2025826,
+    "seen": 1797198908.2197325,
+    "ast_hash": "1305748b874b5d8b9bda1e65cca1e1ab",
+    "semantic_hash": "1305748b874b5d8b9bda1e65cca1e1ab"
+  },
+  "crates/ultron-security/src/config.rs": {
+    "mtime": 1796855900.2025826,
+    "seen": 1797198908.2197325,
+    "ast_hash": "9937d31a2b199e4b619432bc0cc0d2e4",
+    "semantic_hash": "9937d31a2b199e4b619432bc0cc0d2e4"
+  },
+  "crates/ultron-security/src/engine.rs": {
+    "mtime": 1796440625.743372,
+    "seen": 1797198908.2197325,
+    "ast_hash": "b78c64b7237d68493ada20d006bf0f8d",
+    "semantic_hash": "b78c64b7237d68493ada20d006bf0f8d"
+  },
+  "crates/ultron-security/src/lib.rs": {
+    "mtime": 1796855900.2045827,
+    "seen": 1797198908.2197325,
+    "ast_hash": "e47580971bd8b8e2f90af4940baaae5d",
+    "semantic_hash": "e47580971bd8b8e2f90af4940baaae5d"
+  },
+  "crates/ultron-security/src/path.rs": {
+    "mtime": 1796440625.744876,
+    "seen": 1797198908.2197325,
+    "ast_hash": "215a3cca39e35692cd06b85bc5515ce1",
+    "semantic_hash": "215a3cca39e35692cd06b85bc5515ce1"
+  },
+  "crates/ultron-security/src/redact.rs": {
+    "mtime": 1795974488.8571386,
+    "seen": 1797198908.2197325,
+    "ast_hash": "ed18987364d673d043454ab798d4bd23",
+    "semantic_hash": "ed18987364d673d043454ab798d4bd23"
+  },
+  "crates/ultron-security/src/request.rs": {
+    "mtime": 1796440625.7458813,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a05264a87edddc3b101a1921f3b923b6",
+    "semantic_hash": "a05264a87edddc3b101a1921f3b923b6"
+  },
+  "crates/ultron-security/tests/autonomy_table.rs": {
+    "mtime": 1796004867.7048118,
+    "seen": 1797198908.2197325,
+    "ast_hash": "b2794654a657fe1e5357eb572f45654c",
+    "semantic_hash": "b2794654a657fe1e5357eb572f45654c"
+  },
+  "crates/ultron-security/tests/hook.rs": {
+    "mtime": 1796440625.7458813,
+    "seen": 1797198908.2197325,
+    "ast_hash": "5a69aec5fe727243c603678719c98d24",
+    "semantic_hash": "5a69aec5fe727243c603678719c98d24"
+  },
+  "crates/ultron-security/tests/invariants.rs": {
+    "mtime": 1796440625.747098,
+    "seen": 1797198908.2197325,
+    "ast_hash": "c975fd612bcfac22bc2a3591f6d8537e",
+    "semantic_hash": "c975fd612bcfac22bc2a3591f6d8537e"
+  },
+  "crates/ultron-security/tests/paths.rs": {
+    "mtime": 1796440625.748397,
+    "seen": 1797198908.2197325,
+    "ast_hash": "29c3eef6865d5995188a3c51ba469462",
+    "semantic_hash": "29c3eef6865d5995188a3c51ba469462"
+  },
+  "crates/ultron-security/tests/scope.rs": {
+    "mtime": 1796440625.748397,
+    "seen": 1797198908.2197325,
+    "ast_hash": "56456388026a5f03f32f466a3cdaf921",
+    "semantic_hash": "56456388026a5f03f32f466a3cdaf921"
+  },
+  "crates/ultron-storage/tests/messages.rs": {
+    "mtime": 1795972981.5950308,
+    "seen": 1797198908.2197325,
+    "ast_hash": "0f1245426578f420461fbe48912980b1",
+    "semantic_hash": "0f1245426578f420461fbe48912980b1"
+  },
+  "crates/ultron-testkit/src/agent.rs": {
+    "mtime": 1795971058.1125605,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d25c678532a82d6be3f63b673fe30915",
+    "semantic_hash": "d25c678532a82d6be3f63b673fe30915"
+  },
+  "crates/ultron-testkit/src/bin/fake-acp.rs": {
+    "mtime": 1796855900.2055824,
+    "seen": 1797198908.2197325,
+    "ast_hash": "b4da2d7f98650e7b7471382d57606205",
+    "semantic_hash": "b4da2d7f98650e7b7471382d57606205"
+  },
+  "crates/ultron-testkit/src/bin/fake-claude.rs": {
+    "mtime": 1796440625.7494414,
+    "seen": 1797198908.2197325,
+    "ast_hash": "52de3cbd7a70f15ef25dbca5a71b4392",
+    "semantic_hash": "52de3cbd7a70f15ef25dbca5a71b4392"
+  },
+  "crates/ultron-testkit/src/bin/fake-mcp.rs": {
+    "mtime": 1796954954.216949,
+    "seen": 1797198908.2197325,
+    "ast_hash": "13a9a42cd5592d68fee9c71c5aca4fb8",
+    "semantic_hash": "13a9a42cd5592d68fee9c71c5aca4fb8"
+  },
+  "crates/ultron-testkit/src/fake_acp.rs": {
+    "mtime": 1796954954.2179484,
+    "seen": 1797198908.2197325,
+    "ast_hash": "5e9680891cca93723a7f2ce16b601896",
+    "semantic_hash": "5e9680891cca93723a7f2ce16b601896"
+  },
+  "crates/ultron-testkit/src/fake_claude.rs": {
+    "mtime": 1796440625.7510679,
+    "seen": 1797198908.2197325,
+    "ast_hash": "f9e0edc8e90584383f192a24d4e2790f",
+    "semantic_hash": "f9e0edc8e90584383f192a24d4e2790f"
+  },
+  "crates/ultron-testkit/src/llm.rs": {
+    "mtime": 1796440625.7533813,
+    "seen": 1797198908.2197325,
+    "ast_hash": "66b1ef021b42d8ac7be5f5aa6ecbd2c0",
+    "semantic_hash": "66b1ef021b42d8ac7be5f5aa6ecbd2c0"
+  },
+  "crates/ultron-testkit/src/tools.rs": {
+    "mtime": 1796440625.7533813,
+    "seen": 1797198908.2197325,
+    "ast_hash": "ed35ab475d4e32bfbda93b62966b3524",
+    "semantic_hash": "ed35ab475d4e32bfbda93b62966b3524"
+  },
+  "crates/ultron-voice/Cargo.toml": {
+    "mtime": 1796004109.745538,
+    "seen": 1797198908.2197325,
+    "ast_hash": "52b6e228612c10d3fad68a7ec5295afc",
+    "semantic_hash": "52b6e228612c10d3fad68a7ec5295afc"
+  },
+  "crates/ultron-voice/src/error.rs": {
+    "mtime": 1796440625.7548857,
+    "seen": 1797198908.2197325,
+    "ast_hash": "9cd4e9da59f2cbaa4fb369f2b666652c",
+    "semantic_hash": "9cd4e9da59f2cbaa4fb369f2b666652c"
+  },
+  "crates/ultron-voice/src/lib.rs": {
+    "mtime": 1796004176.2037106,
+    "seen": 1797198908.2197325,
+    "ast_hash": "9d633f9ca9573f5c32c4f48efcd385cc",
+    "semantic_hash": "9d633f9ca9573f5c32c4f48efcd385cc"
+  },
+  "crates/ultron-voice/src/pipeline.rs": {
+    "mtime": 1796440625.7548857,
+    "seen": 1797198908.2197325,
+    "ast_hash": "87488d3568790dab3ce8d88bdbb1eb61",
+    "semantic_hash": "87488d3568790dab3ce8d88bdbb1eb61"
+  },
+  "crates/ultron-voice/src/profiles.rs": {
+    "mtime": 1796004266.4860582,
+    "seen": 1797198908.2197325,
+    "ast_hash": "88525324cb5acd82fad1387efb25c8e8",
+    "semantic_hash": "88525324cb5acd82fad1387efb25c8e8"
+  },
+  "crates/ultron-voice/src/ptt.rs": {
+    "mtime": 1796004141.5401816,
+    "seen": 1797198908.2197325,
+    "ast_hash": "8ac4e514ed9ed78a945d0a4b75a4b23b",
+    "semantic_hash": "8ac4e514ed9ed78a945d0a4b75a4b23b"
+  },
+  "crates/ultron-voice/src/stt.rs": {
+    "mtime": 1796004142.6158442,
+    "seen": 1797198908.2197325,
+    "ast_hash": "72169fbe9f34b791c89b16c14c0c06b1",
+    "semantic_hash": "72169fbe9f34b791c89b16c14c0c06b1"
+  },
+  "crates/ultron-voice/src/tts.rs": {
+    "mtime": 1796440625.756009,
+    "seen": 1797198908.2197325,
+    "ast_hash": "7c303738596acea921a73462551ff476",
+    "semantic_hash": "7c303738596acea921a73462551ff476"
+  },
+  "crates/ultron-voice/tests/voice.rs": {
+    "mtime": 1796440625.7570136,
+    "seen": 1797198908.2197325,
+    "ast_hash": "c22a1064c24fcc3cf4947491484cc7d1",
+    "semantic_hash": "c22a1064c24fcc3cf4947491484cc7d1"
+  },
+  "crates/ultron-win/Cargo.toml": {
+    "mtime": 1796954954.2189503,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a9f7a17bcebccfd2fa3acf9c3cd32794",
+    "semantic_hash": "a9f7a17bcebccfd2fa3acf9c3cd32794"
+  },
+  "crates/ultron-win/src/lib.rs": {
+    "mtime": 1797190836.2065208,
+    "seen": 1797198908.2197325,
+    "ast_hash": "fae162dae9be2fcdd96cb06c3077f6c7",
+    "semantic_hash": "fae162dae9be2fcdd96cb06c3077f6c7"
+  },
+  "crates/ultron-win/src/stub.rs": {
+    "mtime": 1797037651.2564137,
+    "seen": 1797198908.2197325,
+    "ast_hash": "7269867e32df4d62453df5a6272849f5",
+    "semantic_hash": "7269867e32df4d62453df5a6272849f5"
+  },
+  "crates/ultron-win/src/sys.rs": {
+    "mtime": 1797194086.3518908,
+    "seen": 1797198908.2197325,
+    "ast_hash": "f09196b6a7049b7e4da9f58fce28969a",
+    "semantic_hash": "f09196b6a7049b7e4da9f58fce28969a"
+  },
+  "crates/ultron-win/tests/windows.rs": {
+    "mtime": 1797194105.8265765,
+    "seen": 1797198908.2197325,
+    "ast_hash": "f95d543d494aeff6d58348112ada9b41",
+    "semantic_hash": "f95d543d494aeff6d58348112ada9b41"
+  },
+  "resources/migrations/0002_messages_agent_sessions.sql": {
+    "mtime": 1795970794.1237228,
+    "seen": 1797198908.2197325,
+    "ast_hash": "29146482816df9cc971ca8475cccff9b",
+    "semantic_hash": "29146482816df9cc971ca8475cccff9b"
+  },
+  "resources/voice/ultron-speak.py": {
+    "mtime": 1796855900.2085822,
+    "seen": 1797198908.2197325,
+    "ast_hash": "e1e3649a8e05737f94e8eef693a4da9e",
+    "semantic_hash": "e1e3649a8e05737f94e8eef693a4da9e"
+  },
+  "README.md": {
+    "mtime": 1797180705.2117288,
+    "seen": 1797198908.2197325,
+    "ast_hash": "90c5e1ea12020ce7137fa50e5ab0899d",
+    "semantic_hash": "90c5e1ea12020ce7137fa50e5ab0899d"
+  },
+  "Specs-plan.md": {
+    "mtime": 1795968741.077811,
+    "seen": 1797198908.2197325,
+    "ast_hash": "577df0b67337a75baf259ae1873ecef4",
+    "semantic_hash": "577df0b67337a75baf259ae1873ecef4"
+  },
+  "TDD.md": {
+    "mtime": 1796440625.6867163,
+    "seen": 1797198908.2197325,
+    "ast_hash": "3c605d10dcb3799cc1e66dd5493f77bb",
+    "semantic_hash": "3c605d10dcb3799cc1e66dd5493f77bb"
+  },
+  "apps/desktop/index.html": {
+    "mtime": 1796440625.6887178,
+    "seen": 1797198908.2197325,
+    "ast_hash": "11a016e7b24a84be643249c018d59318",
+    "semantic_hash": "11a016e7b24a84be643249c018d59318"
+  },
+  "crates/ultron-core/proptest-regressions/session.txt": {
+    "mtime": 1795969416.844519,
+    "seen": 1797198908.2197325,
+    "ast_hash": "4b719e509c5f7349939b0fe35fc59c0d",
+    "semantic_hash": "4b719e509c5f7349939b0fe35fc59c0d"
+  },
+  "docs/00-VISAO-GERAL.md": {
+    "mtime": 1797179130.7499516,
+    "seen": 1797198908.2197325,
+    "ast_hash": "e9627ce09bc077f8d870dd7c7fa92929",
+    "semantic_hash": "e9627ce09bc077f8d870dd7c7fa92929"
+  },
+  "docs/01-ARQUITETURA.md": {
+    "mtime": 1797179181.3124003,
+    "seen": 1797198908.2197325,
+    "ast_hash": "efe05226ff51d97ec80764bce6ac59fb",
+    "semantic_hash": "efe05226ff51d97ec80764bce6ac59fb"
+  },
+  "docs/02-PROVEDORES.md": {
+    "mtime": 1797194281.5984235,
+    "seen": 1797198908.2197325,
+    "ast_hash": "02b5f4f013e35cb1fbbc994716342ec1",
+    "semantic_hash": "02b5f4f013e35cb1fbbc994716342ec1"
+  },
+  "docs/03-SEGURANCA.md": {
+    "mtime": 1797179266.2515903,
+    "seen": 1797198908.2197325,
+    "ast_hash": "0cac4693e8ca794c38abd3443118bcb5",
+    "semantic_hash": "0cac4693e8ca794c38abd3443118bcb5"
+  },
+  "docs/04-FERRAMENTAS.md": {
+    "mtime": 1797198743.295746,
+    "seen": 1797198908.2197325,
+    "ast_hash": "04535ba88e005d8d4c86f043f5190818",
+    "semantic_hash": "04535ba88e005d8d4c86f043f5190818"
+  },
+  "docs/05-MEMORIA-AGENDA-PROCEDIMENTOS.md": {
+    "mtime": 1797179339.6320882,
+    "seen": 1797198908.2197325,
+    "ast_hash": "96fa3512bfa90168620663314942c8d2",
+    "semantic_hash": "96fa3512bfa90168620663314942c8d2"
+  },
+  "docs/06-DESKTOP-E-VOZ.md": {
+    "mtime": 1797194275.6563327,
+    "seen": 1797198908.2197325,
+    "ast_hash": "cfaef5f983705c6e92a6f754e63582eb",
+    "semantic_hash": "cfaef5f983705c6e92a6f754e63582eb"
+  },
+  "docs/07-INTERFACE.md": {
+    "mtime": 1797179449.695793,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a0d1ac5d0041dbed4a8319bdd1e696fd",
+    "semantic_hash": "a0d1ac5d0041dbed4a8319bdd1e696fd"
+  },
+  "docs/08-CONFIGURACAO.md": {
+    "mtime": 1797179485.6852617,
+    "seen": 1797198908.2197325,
+    "ast_hash": "aa163d13ac9dada4d7b474b015b1aeb1",
+    "semantic_hash": "aa163d13ac9dada4d7b474b015b1aeb1"
+  },
+  "docs/09-ESTADO-REAL.md": {
+    "mtime": 1797194279.1609106,
+    "seen": 1797198908.2197325,
+    "ast_hash": "a112935947b41db88eff2831b88fc28e",
+    "semantic_hash": "a112935947b41db88eff2831b88fc28e"
+  },
+  "docs/README.md": {
+    "mtime": 1797179130.7489522,
+    "seen": 1797198908.2197325,
+    "ast_hash": "c4f7d235fcc7a5837e4547acacb6777f",
+    "semantic_hash": "c4f7d235fcc7a5837e4547acacb6777f"
+  },
+  "docs/cli-anything.md": {
+    "mtime": 1796440625.7610135,
+    "seen": 1797198908.2197325,
+    "ast_hash": "db2a364618d82fec12843c46edfd61b6",
+    "semantic_hash": "db2a364618d82fec12843c46edfd61b6"
+  },
+  "apps/desktop/src-tauri/icons/icon.png": {
+    "mtime": 1797093821.5736253,
+    "seen": 1797198908.2197325,
+    "ast_hash": "2c0f1f94324703976bacbab883e89235",
+    "semantic_hash": "2c0f1f94324703976bacbab883e89235"
+  },
+  "claude.md": {
+    "mtime": 1797180142.4525683,
+    "seen": 1797198908.2197325,
+    "ast_hash": "2abbb264981dc63277bd41b52f0e39d6",
+    "semantic_hash": "2abbb264981dc63277bd41b52f0e39d6"
+  },
+  "docs/10-ROADMAP.md": {
+    "mtime": 1797179584.692466,
+    "seen": 1797198908.2197325,
+    "ast_hash": "c9c705ad2437100e3f468022c42e7157",
+    "semantic_hash": "c9c705ad2437100e3f468022c42e7157"
+  },
+  "docs/PLANO-AUTONOMIA.md": {
+    "mtime": 1797194308.7616966,
+    "seen": 1797198908.2197325,
+    "ast_hash": "d6407547c3ba704272f68316ce4d615a",
+    "semantic_hash": "d6407547c3ba704272f68316ce4d615a"
+  },
+  "crates/ultron-app/tests/emergency.rs": {
+    "mtime": 1797197629.4635708,
+    "seen": 1797198908.2197325,
+    "ast_hash": "40512789c9578f9d6729ea5b346de4d3",
+    "semantic_hash": "40512789c9578f9d6729ea5b346de4d3"
+  },
+  "docs/PLANO-MODO-SEM-JANELA.md": {
+    "mtime": 1797197475.8651729,
+    "seen": 1797198908.2197325,
+    "ast_hash": "6faaaf6898169e447701760c75e4ba61",
+    "semantic_hash": "6faaaf6898169e447701760c75e4ba61"
   }
 }

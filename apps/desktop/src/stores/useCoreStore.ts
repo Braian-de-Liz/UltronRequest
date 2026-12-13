@@ -624,6 +624,11 @@ export function useCoreStore(backend: Backend): UltronStore {
           // O app desktop já encolheu a janela e a trouxe para a frente.
           hotkeyRef.current();
           break;
+        case 'ui.emergency':
+          // Atalho global: o app desktop já parou tudo; falta limpar a tela.
+          setApprovals([]);
+          setNotice('Parada de emergência: o Ultron parou. Mande uma nova mensagem para continuar.');
+          break;
         case 'ui.resync':
           void loadSessions().catch(() => {});
           void loadMessages(activeRef.current).catch(() => {});
@@ -754,6 +759,16 @@ export function useCoreStore(backend: Backend): UltronStore {
     const sessionId = activeRef.current;
     void backend.invoke('cancel_turn', { sessionId, providerId: activeProvider }).catch(fail);
   }, [activeProvider, backend, fail]);
+
+  const emergencyStop = useCallback(() => {
+    backend
+      .invoke('emergency_stop')
+      .then(() => {
+        setApprovals([]);
+        setNotice('Parada de emergência: o Ultron parou. Mande uma nova mensagem para continuar.');
+      })
+      .catch(fail);
+  }, [backend, fail]);
 
   const refreshGrants = useCallback(() => {
     backend
@@ -1219,6 +1234,7 @@ export function useCoreStore(backend: Backend): UltronStore {
     dismissNotice: () => setNotice(null),
     busy,
     cancelTurn,
+    emergencyStop,
     addFolder,
     removeFolder,
     addMcpServer,

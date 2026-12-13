@@ -35,6 +35,10 @@ pub struct AppConfig {
     /// Atalho global que chama o Ultron de qualquer lugar (app desktop).
     /// Vazio desliga. `ULTRON_HOTKEY` substitui.
     pub hotkey: String,
+    /// Atalho global da parada de emergência: cancela os turnos, nega as
+    /// aprovações pendentes e bloqueia o teclado e o mouse do Ultron até a
+    /// próxima mensagem. Vazio desliga. `ULTRON_EMERGENCY_HOTKEY` substitui.
+    pub emergency_hotkey: String,
     /// Segundos de conversa parada até o Ultron gravar o resumo dela na
     /// memória. `0` desliga. `ULTRON_MEMORY_IDLE_SECS` substitui.
     pub memory_idle_secs: u64,
@@ -42,6 +46,9 @@ pub struct AppConfig {
 
 /// Atalho global padrão: Win+Alt+U.
 pub const DEFAULT_HOTKEY: &str = "Super+Alt+U";
+
+/// Atalho global padrão da parada de emergência: Ctrl+Alt+Pause.
+pub const DEFAULT_EMERGENCY_HOTKEY: &str = "Ctrl+Alt+Pause";
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -57,6 +64,7 @@ impl Default for AppConfig {
             native: None,
             voice: VoiceSettings::default(),
             hotkey: String::from(DEFAULT_HOTKEY),
+            emergency_hotkey: String::from(DEFAULT_EMERGENCY_HOTKEY),
             mcp_servers: Vec::new(),
             memory_idle_secs: crate::recall::DEFAULT_IDLE.as_secs(),
         }
@@ -342,6 +350,9 @@ impl AppConfig {
         }
         if let Some(v) = get("ULTRON_HOTKEY") {
             self.hotkey = v.trim().to_owned();
+        }
+        if let Some(v) = get("ULTRON_EMERGENCY_HOTKEY") {
+            self.emergency_hotkey = v.trim().to_owned();
         }
         if let Some(secs) = non_empty("ULTRON_MEMORY_IDLE_SECS").and_then(|v| v.trim().parse().ok())
         {

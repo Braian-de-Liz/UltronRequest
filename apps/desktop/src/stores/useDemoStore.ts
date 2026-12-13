@@ -278,6 +278,7 @@ export function useDemoStore(): UltronStore {
     dismissNotice: () => {},
     busy: false,
     cancelTurn: () => {},
+    emergencyStop: () => {},
     graph: null,
     refreshAudit: () => {},
     refreshGraph: () => {},

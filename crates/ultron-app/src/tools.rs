@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,6 +45,10 @@ pub const TYPE_TEXT: &str = "type_text";
 pub const CLICK_ELEMENT: &str = "click_element";
 pub const PRESS_KEYS: &str = "press_keys";
 pub const SCREENSHOT: &str = "screenshot";
+
+/// Leituras do estado da tela que o agente repete de propósito no mesmo
+/// turno (antes e depois de agir): não contam como ciclo no loop nativo.
+pub const REPEATABLE_TOOLS: &[&str] = &[SCREENSHOT, LIST_WINDOWS, LIST_PROCESSES];
 pub const CLI_LIST: &str = "cli_list";
 pub const CLI_HELP: &str = "cli_help";
 pub const CLI_RUN: &str = "cli_run";
@@ -54,6 +59,7 @@ pub const SET_BRIGHTNESS: &str = "set_brightness";
 pub const LOCK_SCREEN: &str = "lock_screen";
 pub const POWER: &str = "power";
 pub const OPEN_FOLDER: &str = "open_folder";
+pub const FIND_BOOKMARK: &str = "find_bookmark";
 pub const TRASH_FILE: &str = "trash_file";
 pub const UNDO_LAST_CHANGE: &str = "undo_last_change";
 pub const REMEMBER: &str = "remember";
@@ -142,6 +148,9 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         rule(SET_BRIGHTNESS, RiskLevel::L1, false),
         rule(LOCK_SCREEN, RiskLevel::L1, false),
         rule(OPEN_FOLDER, RiskLevel::L1, false),
+        // Só lê os favoritos dos navegadores (nunca senhas nem cookies); o
+        // resultado vai ao provedor do modelo, então fica auditado.
+        rule(FIND_BOOKMARK, RiskLevel::L1, false),
         // Desligar perde o que não foi salvo: sempre aprovação.
         rule(POWER, RiskLevel::L2, true),
         // Lixeira e desfazer mexem em arquivos, mas dá para voltar atrás
@@ -164,6 +173,24 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         rule(LIST_PROCEDURES, RiskLevel::L0, false),
         rule(RUN_PROCEDURE, RiskLevel::L1, false),
     ]
+}
+
+/// Ferramentas que agem no computador (janelas, teclado, mouse, programas,
+/// processos externos, energia): a parada de emergência as bloqueia.
+fn acts_on_computer(tool: &str) -> bool {
+    matches!(
+        tool,
+        FOCUS_WINDOW
+            | CLOSE_WINDOW
+            | MOVE_WINDOW
+            | OPEN_APP
+            | LAUNCH_APP
+            | TYPE_TEXT
+            | CLICK_ELEMENT
+            | PRESS_KEYS
+            | CLI_RUN
+            | POWER
+    )
 }
 
 /// Runtime das ferramentas do app.
@@ -190,6 +217,9 @@ pub struct AppTools {
     agenda: Option<Arc<Agenda>>,
     /// Gravação e procedimentos salvos.
     procedures: Option<Arc<Procedures>>,
+    /// Parada de emergência: enquanto ligada, nenhuma ferramenta que age no
+    /// computador (clicar, digitar, abrir, fechar...) executa.
+    halted: Arc<AtomicBool>,
 }
 
 /// Como era o arquivo antes de uma escrita do Ultron.
@@ -227,7 +257,14 @@ impl AppTools {
             memory: None,
             agenda: None,
             procedures: None,
+            halted: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Liga a parada de emergência compartilhada com o app.
+    pub fn with_halt(mut self, halted: Arc<AtomicBool>) -> Self {
+        self.halted = halted;
+        self
     }
 
     /// Liga a gravação de procedimentos.
@@ -932,7 +969,7 @@ impl AppTools {
         if captures.is_empty() {
             return None;
         }
-        let id = find_window(os.list_windows().ok()?, window)?.id;
+        let id = find_window(os.list_windows().ok()?, window).ok()?.id;
         captures.get(&id).map(|scale| (id, *scale))
     }
 
@@ -1110,6 +1147,11 @@ impl AppTools {
     }
 
     fn dispatch(&self, tool: &str, input: &Value) -> Result<String, String> {
+        if self.halted.load(Ordering::SeqCst) && acts_on_computer(tool) {
+            return Err(String::from(
+                "parada de emergência ativa: o usuário interrompeu o Ultron. Nada foi                  executado; espere a próxima mensagem do usuário.",
+            ));
+        }
         match tool {
             START_RECORDING | STOP_RECORDING | LIST_PROCEDURES | RUN_PROCEDURE => {
                 self.procedure_call(tool, input)
@@ -1128,6 +1170,18 @@ impl AppTools {
             CLIPBOARD_READ | CLIPBOARD_WRITE | SET_VOLUME | SET_BRIGHTNESS | LOCK_SCREEN
             | POWER | OPEN_FOLDER | TRASH_FILE => self.system_call(tool, input),
             UNDO_LAST_CHANGE => self.undo_last_change(),
+            FIND_BOOKMARK => {
+                let query = str_field(input, "query")?;
+                let limit = input
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok());
+                Ok(crate::bookmarks::search(
+                    &crate::bookmarks::browser_roots(),
+                    query,
+                    limit,
+                ))
+            }
             LIST_SCHEDULE | SCHEDULE_REMINDER | SCHEDULE_TASK | CANCEL_SCHEDULE => {
                 self.agenda_call(tool, input)
             }
@@ -1151,6 +1205,18 @@ impl AppTools {
                 LIST_DIR,
                 "Lista uma pasta do projeto (padrão: a raiz).",
                 json!({ "type": "object", "properties": { "path": path } }),
+            ),
+            def(
+                FIND_BOOKMARK,
+                "Procura nos favoritos dos navegadores (Chrome, Edge, Brave, Opera, Vivaldi) pelo nome, pasta ou link e devolve título e URL. Use para achar um link do usuário (pasta do Drive, um site) e abra depois com open_app e a URL. Lê só os favoritos: não varra o perfil do navegador pelo terminal.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Palavras do nome, da pasta ou do link; todas precisam aparecer. Sem diferenciar acentos." },
+                        "limit": { "type": "integer", "description": "Máximo de resultados (1 a 25, padrão 10)" },
+                    },
+                    "required": ["query"],
+                }),
             ),
             def(
                 SEARCH_FILES,
@@ -1209,12 +1275,12 @@ impl AppTools {
             ));
             defs.push(def(
                 LIST_WINDOWS,
-                "Lista as janelas abertas: id e título (no Windows, com o programa entre colchetes).",
+                "Lista as janelas abertas: id e título (no Windows, com o programa entre colchetes). Quando um título se repete ou é vago, use o id nas outras ferramentas: um título que casa com várias janelas é recusado com a lista das candidatas.",
                 empty,
             ));
             defs.push(def(
                 FOCUS_WINDOW,
-                "Traz para a frente a janela pelo id ou por parte do título.",
+                "Traz para a frente a janela pelo id ou por parte do título (se várias casarem, use o id). Não foca as janelas do próprio Ultron.",
                 json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"] }),
             ));
             defs.push(def(
@@ -1257,7 +1323,7 @@ impl AppTools {
             ));
             defs.push(def(
                 TYPE_TEXT,
-                "Digita um texto na janela indicada (id ou parte do título). Pede aprovação.",
+                "Digita um texto na janela indicada (id ou parte do título; se várias casarem, use o id). Nunca digita nas janelas do próprio Ultron. Pede aprovação.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1269,7 +1335,7 @@ impl AppTools {
             ));
             defs.push(def(
                 PRESS_KEYS,
-                "Pressiona teclas e atalhos, como um teclado: \"enter\", \"ctrl+s\", \"alt+tab\", \"win+r\", \"ctrl+shift+esc\"; vários em sequência separados por espaço (\"ctrl+a delete\"). Nomes: letras, números, f1-f24, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, volumeup/volumedown/mute, playpause. Com 'window' (id ou parte do título) foca a janela antes; sem, vale para a janela em foco. Para fechar janelas use close_window e para movê-las move_window, nunca alt+f4 ou win+setas (vai para a janela em foco, que pode ser o próprio Ultron). Pede aprovação.",
+                "Pressiona teclas e atalhos, como um teclado: \"enter\", \"ctrl+s\", \"alt+tab\", \"win+r\", \"ctrl+shift+esc\"; vários em sequência separados por espaço (\"ctrl+a delete\"). Nomes: letras, números, f1-f24, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, volumeup/volumedown/mute, playpause. Com 'window' (id ou parte do título) foca a janela antes; sem, vale para a janela em foco, e é recusado se ela for o próprio Ultron. Prefira sempre informar 'window'. Para fechar janelas use close_window e para movê-las move_window, nunca alt+f4 ou win+setas. Pede aprovação.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1289,7 +1355,7 @@ impl AppTools {
             ));
             defs.push(def(
                 CLICK_ELEMENT,
-                "Clica num botão ou controle pelo nome visível, ou em \"x,y\" dentro da janela (se a janela foi capturada com screenshot, x,y são coordenadas daquela imagem).",
+                "Clica num botão ou controle pelo nome visível, ou em \"x,y\" dentro da janela (se a janela foi capturada com screenshot, x,y são coordenadas daquela imagem). Prefira o nome à coordenada. Se outra janela cobrir o ponto, nada é clicado e o erro diz quem cobre. Nunca clica nas janelas do próprio Ultron.",
                 json!({
                     "type": "object",
                     "properties": {

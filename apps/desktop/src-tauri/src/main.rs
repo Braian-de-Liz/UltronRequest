@@ -145,6 +145,31 @@ fn on_hotkey<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.emit(EVENT_NAME, json!({ "kind": "ui.hotkey" }));
 }
 
+/// Atalho da parada de emergência, guardado para o tratador global saber
+/// qual das teclas registradas foi apertada.
+struct EmergencyShortcut(Shortcut);
+
+/// Parada de emergência: cancela turnos, nega aprovações, revoga prazos e
+/// bloqueia as ferramentas que agem no computador até a próxima mensagem.
+fn on_emergency<R: Runtime>(app: &AppHandle<R>) {
+    let Some(ultron) = app.try_state::<UltronApp>() else {
+        return;
+    };
+    let ultron = ultron.inner().clone();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let stopped = ultron.emergency_stop().await;
+        let _ = handle.emit(
+            EVENT_NAME,
+            json!({
+                "kind": "ui.emergency",
+                "cancelled": stopped.cancelled,
+                "denied": stopped.denied,
+            }),
+        );
+    });
+}
+
 fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Abrir o Ultron", true, None::<&str>)?;
     let talk = MenuItem::with_id(
@@ -154,6 +179,7 @@ fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let stop = MenuItem::with_id(app, "emergency", "Parar tudo agora", true, None::<&str>)?;
     let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
     let autostart = CheckMenuItem::with_id(
         app,
@@ -165,7 +191,7 @@ fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     )?;
     let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&show, &talk, &autostart, &separator, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &talk, &stop, &autostart, &separator, &quit])?;
     let toggle = autostart.clone();
     let mut tray = TrayIconBuilder::with_id("ultron")
         .tooltip("Ultron")
@@ -179,6 +205,7 @@ fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 reveal(app);
             }
             "talk" => on_hotkey(app),
+            "emergency" => on_emergency(app),
             "autostart" => {
                 let wanted = toggle.is_checked().unwrap_or(false);
                 if let Err(err) = set_autostart(app, wanted) {
@@ -275,8 +302,16 @@ fn main() {
         ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let emergency = app
+                        .try_state::<EmergencyShortcut>()
+                        .is_some_and(|e| e.0 == *shortcut);
+                    if emergency {
+                        on_emergency(app);
+                    } else {
                         on_hotkey(app);
                     }
                 })
@@ -303,6 +338,7 @@ fn main() {
                 config.claude.hook_executable = find_hook(app.handle());
             }
             let hotkey = config.hotkey.trim().to_owned();
+            let emergency_hotkey = config.emergency_hotkey.trim().to_owned();
             let ultron = tauri::async_runtime::block_on(UltronApp::start(config, &data_dir))?;
             eprintln!("[ultron] dados em {}", data_dir.display());
             for p in ultron.status().providers {
@@ -353,6 +389,22 @@ fn main() {
                         }
                     }
                     Err(err) => eprintln!("[ultron] atalho {hotkey} inválido: {err}"),
+                }
+            }
+
+            if !emergency_hotkey.is_empty() {
+                match emergency_hotkey.parse::<Shortcut>() {
+                    Ok(shortcut) => {
+                        app.manage(EmergencyShortcut(shortcut));
+                        if let Err(err) = app.global_shortcut().register(shortcut) {
+                            eprintln!("[ultron] parada de emergência {emergency_hotkey} indisponível: {err}");
+                        } else {
+                            eprintln!("[ultron] parada de emergência: {emergency_hotkey}");
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[ultron] atalho de emergência {emergency_hotkey} inválido: {err}")
+                    }
                 }
             }
 
