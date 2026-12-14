@@ -95,6 +95,12 @@ export function ApprovalModal({
             <dt>Efeito externo</dt>
             <dd>{approval.externalEffect === undefined ? '—' : approval.externalEffect ? 'Sim' : 'Não'}</dd>
           </div>
+          {approval.target && (
+            <div data-testid="approval-target">
+              <dt>Janela</dt>
+              <dd>{approval.target}</dd>
+            </div>
+          )}
         </dl>
 
         <div className="modal-block">
@@ -125,7 +131,7 @@ export function ApprovalModal({
             <button
               type="button"
               className="btn btn--ghost"
-              title={`As próximas chamadas de ${approval.tool} nesta conversa passam sem perguntar por ${GRANT_MINUTES} minutos`}
+              title={`As próximas chamadas de ${approval.tool} nesta conversa${approval.target ? ', nesta mesma janela,' : ''} passam sem perguntar por ${GRANT_MINUTES} minutos`}
               onClick={() => onApproveFor(approval.id, GRANT_MINUTES)}
             >
               Aprovar por {GRANT_MINUTES} min

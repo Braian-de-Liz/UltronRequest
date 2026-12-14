@@ -69,6 +69,7 @@ function toApproval(a: ApprovalDto): PendingApproval {
     input: a.input ?? {},
     callHash: a.callHash,
     grantable: a.grantable === true,
+    target: typeof a.target === 'string' ? a.target : undefined,
   };
 }
 
@@ -86,6 +87,7 @@ function approvalFromEvent(p: Record<string, unknown>): PendingApproval | null {
     input: (p.input as Record<string, unknown>) ?? {},
     callHash: String(p.call_hash ?? ''),
     grantable: p.grantable === true,
+    target: typeof p.target === 'string' ? p.target : undefined,
   };
 }
 

@@ -1,7 +1,7 @@
 # Plano: Ultron mais autônomo e sem erros bobos de clique
 
-Status: **Fase 1 implementada e testada por código; falta o teste manual no Windows.** Fases 2,
-3 e 4 ainda não começaram. Diagnóstico original feito por leitura do código. Números de linha
+Status: **Fases 1 e 3 implementadas e testadas por código; falta o teste manual no Windows
+das duas.** Fases 2 e 4 ainda não começaram. Diagnóstico original feito por leitura do código. Números de linha
 podem ter mudado; use o símbolo.
 
 Ordem combinada: Fase 1 → Fase 3 (parada de emergência primeiro) → Fase 2 → Fase 4, com
@@ -34,6 +34,54 @@ checkpoint (testes automáticos e teste manual) ao fim de cada fase.
   continuam: `scope::tests::pessoal_e_extras_liberados_segredos_e_dados_protegidos`, 3 testes
   de `crates/ultron-app/tests/app.rs`, 2 de `tests/system.rs` (caminhos com `\\?\` neste
   Windows) e `tests/acp_agents.rs`, que falha ou trava conforme a rodada.
+
+### Fase 3 (feita)
+
+- **Item 15 (parada de emergência):** já existia (`UltronApp::emergency_stop`, atalho
+  `emergency_hotkey`, botão no HUD; `crates/ultron-app/tests/emergency.rs`).
+- **Item 12:** `type_text` e `press_keys` são **L1**. O classificador
+  `crates/ultron-app/src/input_policy.rs` (porta `CallClassifier` do Core, ligada ao motor
+  Nativo e ao gateway MCP) resolve a janela-alvo por `OsOperator::input_target` e eleva a
+  chamada para L2 em terminal, caixa Executar, programa como administrador, app sensível
+  (`desktop.sensitive_apps`) e tecla destrutiva. Falha fechada: janela ou programa não
+  identificado também pede. A escalada chega ao `PolicyEngine` por
+  `PolicyRequest::with_context`, que só eleva o risco. Ajustes em relação ao texto do plano:
+  - a lista de teclas destrutivas inclui `shift+delete`, `win+x` e `ctrl+alt+delete`;
+  - só teclas de mídia/volume, mesmo sem janela, continuam livres;
+  - na execução, `InputPolicy::confirm` resolve a janela de novo e recusa se ela mudou
+    desde a checagem (o foco pode trocar entre decidir e teclar).
+- **Item 13:** `launch_app` aceita "Aprovar por 15 min", preso ao **programa**
+  (`grant_key = app:<nome>`); shells e interpretadores (`cmd`, `powershell`, `python`,
+  `wscript`, `mshta`, `rundll32`…) nunca ganham prazo.
+- **Item 14:** os grants passaram a ter chave (`Grant.key`). Como digitar e teclar em
+  programa comum já não pedem nada, o prazo só tem papel na tecla destrutiva: vale para a
+  mesma janela. Terminal, Executar, administrador, app sensível e janela desconhecida
+  vetam o prazo (`grant_blocked`), e um grant existente não cobre chamada vetada.
+- **Item 16:** `AuditEntry.target` grava `programa — título` (com segredos mascarados) de
+  `type_text`, `press_keys`, `click_element` e `focus_window`. O modal mostra a janela.
+- Windows: `ultron_win::window_owner` (processo, classe, elevação; sem acesso ao token conta
+  como elevado). Linux: `xdotool` e `/proc`. macOS: sem identificação, sempre pede.
+- Testes novos: `crates/ultron-app/tests/input_policy.rs`, testes do gateway
+  (`digitar_em_programa_comum_passa_sem_modal...`, `tecla_destrutiva_aprovada_por_prazo...`),
+  `keyed_grant_covers_only_the_same_key...` (`approvals.rs`),
+  `escalation_only_raises_risk...` (`ultron-security/tests/invariants.rs`),
+  `classifier_escalates_a_free_tool...` (`ultron-core/tests/native.rs`) e o modal com a
+  janela (`App.core.test.tsx`).
+
+### Teste manual pendente da Fase 3
+
+1. "Digite oi no Bloco de Notas": digita sem modal; a auditoria (`policy-audit.jsonl`) tem
+   `"target": "notepad — ..."`.
+2. "Digite dir no PowerShell": abre o modal com a janela e o motivo, **sem** "Aprovar por
+   15 min".
+3. "Aperte delete no Explorador": modal com "Aprovar por 15 min"; aprovado por prazo, um
+   segundo `delete` na mesma janela passa, e em outra janela pergunta de novo.
+4. Abrir o KeePassXC (ou outro da lista) e pedir para digitar nele: modal sem prazo.
+5. Abrir um programa como administrador e pedir para teclar nele: modal sem prazo.
+6. `launch_app` de um programa com argumentos, aprovado por 15 min: repetir passa; o mesmo
+   com `powershell` não oferece prazo.
+7. Pedir `press_keys enter` sem janela e trocar o foco para um terminal antes da aprovação
+   automática: a tecla não é enviada.
 
 ### Teste manual pendente da Fase 1
 

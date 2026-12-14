@@ -27,6 +27,10 @@ pub struct AuditEntry {
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<Uuid>,
+    /// Programa e título da janela de uma entrada simulada (digitar, teclar,
+    /// clicar). Vem do sistema, não da entrada do agente.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -9,6 +9,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use ultron_security::Escalation;
 use uuid::Uuid;
 
 /// Pedido de aprovação mostrado ao humano.
@@ -22,6 +23,34 @@ pub struct ApprovalRequest {
     pub input: Value,
     pub call_hash: String,
     pub reason: String,
+    /// Alvo da ação (programa e título da janela), quando o app sabe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// A aprovação por prazo desta chamada só cobre chamadas com a mesma
+    /// chave (ex.: a mesma janela, o mesmo programa).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_key: Option<String>,
+    /// Esta chamada nunca aceita aprovação por prazo (terminal, app sensível).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grant_blocked: bool,
+}
+
+/// O que o app sabe de uma chamada além da entrada do agente, calculado de
+/// forma determinística antes da decisão (ex.: de qual programa é a janela
+/// onde se vai digitar).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallContext {
+    pub target: Option<String>,
+    /// Risco mínimo imposto à chamada (só eleva a regra).
+    pub escalation: Option<Escalation>,
+    pub grant_key: Option<String>,
+    pub grant_blocked: bool,
+}
+
+/// Classificador determinístico das chamadas. Roda antes de cada decisão da
+/// política; a entrada do agente só é lida, nunca muda a regra por si.
+pub trait CallClassifier: Send + Sync + std::fmt::Debug {
+    fn classify(&self, tool: &str, input: &Value) -> CallContext;
 }
 
 /// Resposta do humano (ou ausência dela).

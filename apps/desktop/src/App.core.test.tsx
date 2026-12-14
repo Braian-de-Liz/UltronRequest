@@ -427,15 +427,22 @@ describe('Ultron ligado ao Core', () => {
       backend.calls.find((c) => c.command === 'resolve_approval' && c.args.grantMinutes === 15),
     ).toBeTruthy();
 
-    // Ação com efeito externo: o modal não oferece prazo.
+    // Digitar no terminal: o modal mostra a janela e não oferece prazo.
     act(() =>
       backend.emit({
         kind: 'approval.requested',
         sessionId: SESSION,
-        payload: { approval_id: 'a2', session_id: SESSION, tool: 'type_text', grantable: false },
+        payload: {
+          approval_id: 'a2',
+          session_id: SESSION,
+          tool: 'type_text',
+          grantable: false,
+          target: 'pwsh — Windows PowerShell',
+        },
       }),
     );
     await screen.findByRole('button', { name: 'Aprovar Esta Chamada' });
+    expect(screen.getByTestId('approval-target')).toHaveTextContent('pwsh — Windows PowerShell');
     expect(screen.queryByRole('button', { name: 'Aprovar por 15 min' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Negar Execução' }));
 

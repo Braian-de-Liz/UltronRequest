@@ -6,7 +6,10 @@
 //! sem perguntar até o prazo acabar ou ele revogar. Só vale para
 //! ferramentas marcadas como concedíveis (`set_grantable`): nunca para as de
 //! efeito externo (enviar, clicar em outra janela, desligar, MCPs externos)
-//! nem para o terminal.
+//! nem para o terminal. Uma chamada pode restringir o prazo a uma chave
+//! (`grant_key`: a mesma janela, o mesmo programa) ou recusá-lo
+//! (`grant_blocked`: digitar em terminal, app sensível), conforme o
+//! classificador de entradas (`input_policy`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -29,6 +32,8 @@ pub struct Grant {
     pub session_id: Uuid,
     pub provider_id: String,
     pub tool: String,
+    /// Só cobre chamadas com esta mesma chave (janela, programa).
+    pub key: Option<String>,
     pub until: DateTime<Utc>,
 }
 
@@ -110,15 +115,20 @@ impl UiApprovalGate {
         if approved
             && let Some(minutes) = minutes
             && minutes > 0
-            && self.is_grantable(&request.tool)
+            && self.grantable(&request)
         {
             let until = Utc::now() + ChronoDuration::minutes(minutes.min(MAX_GRANT_MINUTES));
             let mut grants = self.lock_grants();
-            grants.retain(|g| !(g.session_id == request.session_id && g.tool == request.tool));
+            grants.retain(|g| {
+                !(g.session_id == request.session_id
+                    && g.tool == request.tool
+                    && g.key == request.grant_key)
+            });
             grants.push(Grant {
                 session_id: request.session_id,
                 provider_id: request.provider_id.clone(),
                 tool: request.tool.clone(),
+                key: request.grant_key.clone(),
                 until,
             });
         }
@@ -163,17 +173,18 @@ impl ApprovalGate for UiApprovalGate {
     }
 
     fn standing_approval(&self, request: &ApprovalRequest) -> bool {
-        // Confere de novo se a ferramenta aceita prazo: a lista pode ter
-        // mudado depois da concessão.
-        self.is_grantable(&request.tool)
-            && self
-                .lock_grants()
-                .iter()
-                .any(|g| g.session_id == request.session_id && g.tool == request.tool)
+        // Confere de novo se a chamada aceita prazo: a lista pode ter
+        // mudado depois da concessão, e o classificador pode tê-la recusado.
+        self.grantable(request)
+            && self.lock_grants().iter().any(|g| {
+                g.session_id == request.session_id
+                    && g.tool == request.tool
+                    && g.key == request.grant_key
+            })
     }
 
     fn grantable(&self, request: &ApprovalRequest) -> bool {
-        self.is_grantable(&request.tool)
+        self.is_grantable(&request.tool) && !request.grant_blocked
     }
 }
 
@@ -192,6 +203,9 @@ mod tests {
             input: json!({}),
             call_hash: "h".into(),
             reason: "r".into(),
+            target: None,
+            grant_key: None,
+            grant_blocked: false,
         }
     }
 
@@ -266,6 +280,48 @@ mod tests {
         assert_eq!(task.await.unwrap(), ApprovalResponse::Approved);
         assert!(gate.grants().is_empty());
         assert!(!gate.standing_approval(&req(2)));
+    }
+
+    #[tokio::test]
+    async fn keyed_grant_covers_only_the_same_key_and_blocked_calls_never_get_one() {
+        let gate = Arc::new(UiApprovalGate::new());
+        gate.set_grantable([String::from("press_keys")]);
+        let keyed = |n: u128, key: Option<&str>| {
+            let mut r = req(n);
+            r.tool = "press_keys".into();
+            r.grant_key = key.map(str::to_owned);
+            r
+        };
+
+        // Aprovada por prazo na janela 0x1.
+        let g = gate.clone();
+        let first = keyed(1, Some("window:0x1"));
+        let task = tokio::spawn(async move { g.request(first).await });
+        while gate.pending().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(gate.resolve_for(Uuid::from_u128(1), true, Some(GRANT_MINUTES)));
+        task.await.unwrap();
+        assert_eq!(gate.grants()[0].key.as_deref(), Some("window:0x1"));
+        assert!(gate.standing_approval(&keyed(2, Some("window:0x1"))));
+        assert!(!gate.standing_approval(&keyed(3, Some("window:0x2"))));
+        assert!(!gate.standing_approval(&keyed(4, None)));
+
+        // Terminal: nem oferece prazo, nem aproveita um existente.
+        let mut blocked = keyed(5, Some("window:0x1"));
+        blocked.grant_blocked = true;
+        assert!(!gate.grantable(&blocked));
+        assert!(!gate.standing_approval(&blocked));
+        let g = gate.clone();
+        let pending = blocked.clone();
+        let task = tokio::spawn(async move { g.request(pending).await });
+        while gate.pending().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        gate.revoke_grants();
+        assert!(gate.resolve_for(Uuid::from_u128(5), true, Some(GRANT_MINUTES)));
+        task.await.unwrap();
+        assert!(gate.grants().is_empty(), "chamada bloqueada não vira prazo");
     }
 
     #[tokio::test]

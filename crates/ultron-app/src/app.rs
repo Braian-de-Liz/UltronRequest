@@ -37,6 +37,7 @@ use crate::dto::{
 };
 use crate::external_mcp::ExternalMcps;
 use crate::gateway::{ActiveTurns, ToolGate, gateway_tools};
+use crate::input_policy::InputPolicy;
 use crate::memory::{
     McpHandle, SharedVault, VaultContext, open_vault, start_mcp, write_claude_mcp_config,
     write_private,
@@ -438,10 +439,18 @@ impl UltronApp {
         };
         let cli_tools: Vec<String> = cli_harnesses.iter().map(|h| h.name.clone()).collect();
         let halted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Classificador das entradas simuladas: digitar e teclar passam sem
+        // aprovação em programas comuns e pedem em terminal, Executar,
+        // administrador, apps sensíveis e teclas destrutivas.
+        let input_policy = Arc::new(InputPolicy::new(
+            Some(os.clone() as Arc<dyn ultron_desktop::OsOperator>),
+            &config.desktop.sensitive_apps,
+        ));
         let mut app_tools = AppTools::new(&root)
             .with_halt(halted.clone())
             .with_scope(scope.clone())
             .with_os(os.clone())
+            .with_input_policy(input_policy.clone())
             .with_system(Arc::new(NativeSystemControl::new()))
             .with_cli_harnesses(cli_harnesses);
         if let Some(vault) = &vault {
@@ -475,17 +484,20 @@ impl UltronApp {
         // Gateway: cada chamada de agente externo às ferramentas do Ultron
         // passa pela política do Ultron e pelo modal de aprovação.
         let turns = Arc::new(ActiveTurns::default());
-        let gateway = Arc::new(ToolGate::new(
-            core.clone(),
-            approvals.clone(),
-            config.profile,
-            JsonlAudit::open(&data_dir.join(POLICY_AUDIT_FILE))?,
-            config.project_name.clone(),
-            root.clone(),
-            scope.clone(),
-            std::time::Duration::from_secs(APPROVAL_WAIT_SECS),
-            tool_rules.clone(),
-        ));
+        let gateway = Arc::new(
+            ToolGate::new(
+                core.clone(),
+                approvals.clone(),
+                config.profile,
+                JsonlAudit::open(&data_dir.join(POLICY_AUDIT_FILE))?,
+                config.project_name.clone(),
+                root.clone(),
+                scope.clone(),
+                std::time::Duration::from_secs(APPROVAL_WAIT_SECS),
+                tool_rules.clone(),
+            )
+            .with_classifier(input_policy.clone()),
+        );
         let mut agent_mcps: Vec<McpHandle> = Vec::new();
 
         // Hook do Ultron: política do Claude Code e ponte MCP por stdio.
@@ -856,7 +868,8 @@ impl UltronApp {
                         policy,
                         native_config,
                     )
-                    .with_approval_gate(approvals.clone());
+                    .with_approval_gate(approvals.clone())
+                    .with_classifier(input_policy.clone());
                     if let Some(vault) = &vault {
                         engine = engine
                             .with_context_provider(Arc::new(VaultContext::new(vault.clone())));
@@ -1776,7 +1789,7 @@ impl UltronApp {
             .pending()
             .into_iter()
             .map(|r| {
-                let grantable = self.inner.approvals.is_grantable(&r.tool);
+                let grantable = ultron_core::ApprovalGate::grantable(&*self.inner.approvals, &r);
                 ApprovalDto {
                     grantable,
                     ..ApprovalDto::from(r)

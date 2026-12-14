@@ -53,7 +53,12 @@ Fonte: `crates/ultron-app/src/config.rs` (`AppConfig`, `apply_env`). O Ultron l�
       "headers": { "Authorization": "Bearer ${SPOTIFY_MCP_TOKEN}" }, "allow": ["search"] }
   ],
   "hotkey": "Super+Alt+U",
-  "memory_idle_secs": 600
+  "memory_idle_secs": 600,
+  "desktop": {
+    "sensitive_apps": ["keepass", "keepassxc", "1password", "bitwarden", "lastpass",
+      "dashlane", "enpass", "nordpass", "roboform", "proton pass",
+      "credentialuibroker", "consent", "logonui", "lockapp"]
+  }
 }
 ```
 
@@ -85,6 +90,7 @@ Fonte: `crates/ultron-app/src/config.rs` (`AppConfig`, `apply_env`). O Ultron l�
 | `mcp_servers[]` | lista | `[]` | Ver abaixo |
 | `hotkey` | texto | `Super+Alt+U` | Atalho global; vazio desliga |
 | `memory_idle_secs` | inteiro | 600 | Segundos de conversa parada até o resumo; `0` desliga |
+| `desktop.sensitive_apps` | lista de textos | gerenciadores de senha, `credentialuibroker`, `consent` (UAC), `logonui`, `lockapp` | Programas (nome do executável, sem `.exe`, sem diferenciar maiúsculas) em que digitar e teclar **sempre** pedem aprovação, sem "Aprovar por 15 min". Substitui a lista padrão. Terminais, a caixa Executar e programas como administrador pedem sempre, fora desta lista (`03-SEGURANCA.md`, seção 3.1) |
 
 ### `mcp_servers[]` (`McpServerSettings`)
 

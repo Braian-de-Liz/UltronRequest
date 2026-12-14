@@ -76,6 +76,8 @@ export interface PendingApproval {
   callHash: string;
   /** Aceita "aprovar por um tempo" (ação sem efeito externo). */
   grantable?: boolean;
+  /** Programa e título da janela onde a ação cairia. */
+  target?: string;
 }
 
 export interface KnowledgeNode {

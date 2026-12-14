@@ -154,6 +154,9 @@ async fn handle(
         input: input.get("input").cloned().unwrap_or(Value::Null),
         call_hash: text("call_hash"),
         reason: text("reason"),
+        target: None,
+        grant_key: None,
+        grant_blocked: false,
     };
     let approval_id = request.approval_id;
     let response = ask_human(core, gate, request, wait).await;

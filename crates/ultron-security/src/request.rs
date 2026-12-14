@@ -6,8 +6,18 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::config::RiskLevel;
 use crate::path::{FileScope, PathError, normalize_in, strip_verbatim};
-use crate::redact::redact_json;
+use crate::redact::{redact_json, redact_text};
+
+/// Risco mínimo que um classificador determinístico do app impõe a esta
+/// chamada (ex.: digitar num terminal). Só **eleva** a regra da ferramenta;
+/// nunca a rebaixa. O motivo é estático, como os da política.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Escalation {
+    pub risk: RiskLevel,
+    pub reason: &'static str,
+}
 
 /// Chamada bruta, como chega do agente.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +49,9 @@ pub struct PolicyRequest {
     call: ToolCall,
     root: PathBuf,
     resolved_paths: Vec<PathBuf>,
+    /// Alvo da ação (programa e título da janela), para a auditoria.
+    target: Option<String>,
+    escalation: Option<Escalation>,
 }
 
 impl PolicyRequest {
@@ -77,7 +90,25 @@ impl PolicyRequest {
             call,
             root,
             resolved_paths,
+            target: None,
+            escalation: None,
         })
+    }
+
+    /// Junta o que o app sabe da chamada fora da entrada do agente: o alvo
+    /// (vai para a auditoria, com segredos mascarados) e um risco mínimo.
+    pub fn with_context(mut self, target: Option<String>, escalation: Option<Escalation>) -> Self {
+        self.target = target.map(|t| redact_text(&t));
+        self.escalation = escalation;
+        self
+    }
+
+    pub fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    pub fn escalation(&self) -> Option<Escalation> {
+        self.escalation
     }
 
     pub fn session_id(&self) -> Uuid {
@@ -129,6 +160,8 @@ impl fmt::Debug for PolicyRequest {
             .field("input", &redact_json(&self.call.input))
             .field("root", &self.root)
             .field("resolved_paths", &self.resolved_paths)
+            .field("target", &self.target)
+            .field("escalation", &self.escalation)
             .finish()
     }
 }

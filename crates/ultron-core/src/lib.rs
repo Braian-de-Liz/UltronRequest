@@ -16,7 +16,9 @@ mod secret;
 mod session;
 mod tools;
 
-pub use crate::approval::{ApprovalGate, ApprovalRequest, ApprovalResponse, DenyAllGate};
+pub use crate::approval::{
+    ApprovalGate, ApprovalRequest, ApprovalResponse, CallClassifier, CallContext, DenyAllGate,
+};
 pub use crate::chat::{
     ChatMessage, ChatService, INTERRUPTED_MARKER, Role, TurnOutcome, interrupted_reply,
 };

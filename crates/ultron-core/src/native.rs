@@ -26,9 +26,9 @@ use ultron_storage::MessageRecord;
 use uuid::Uuid;
 
 use crate::{
-    ApprovalGate, ApprovalRequest, ApprovalResponse, ContextProvider, CoreError, DenyAllGate, Role,
-    SessionCommand, SessionState, Sleeper, TokioSleeper, ToolExecution, ToolOutput, ToolRuntime,
-    UltronCore, interrupted_reply,
+    ApprovalGate, ApprovalRequest, ApprovalResponse, CallClassifier, CallContext, ContextProvider,
+    CoreError, DenyAllGate, Role, SessionCommand, SessionState, Sleeper, TokioSleeper,
+    ToolExecution, ToolOutput, ToolRuntime, UltronCore, interrupted_reply,
 };
 
 /// Tamanho máximo de cada texto de ferramenta guardado no histórico.
@@ -117,6 +117,7 @@ pub struct NativeEngine<A: AuditSink> {
     sleeper: Arc<dyn Sleeper>,
     approvals: Arc<dyn ApprovalGate>,
     context: Option<Arc<dyn ContextProvider>>,
+    classifier: Option<Arc<dyn CallClassifier>>,
     config: NativeConfig,
 }
 
@@ -151,8 +152,16 @@ impl<A: AuditSink> NativeEngine<A> {
             sleeper: Arc::new(TokioSleeper),
             approvals: Arc::new(DenyAllGate),
             context: None,
+            classifier: None,
             config,
         }
+    }
+
+    /// Define quem classifica as chamadas antes da política (alvo, risco
+    /// mínimo, chave da aprovação por prazo).
+    pub fn with_classifier(mut self, classifier: Arc<dyn CallClassifier>) -> Self {
+        self.classifier = Some(classifier);
+        self
     }
 
     pub fn with_sleeper(mut self, sleeper: Arc<dyn Sleeper>) -> Self {
@@ -496,8 +505,13 @@ impl<A: AuditSink> NativeEngine<A> {
             &scope,
         );
 
+        let context = self
+            .classifier
+            .as_ref()
+            .map(|c| c.classify(&call.name, &call.input))
+            .unwrap_or_default();
         let request = match parsed {
-            Ok(req) => req,
+            Ok(req) => req.with_context(context.target.clone(), context.escalation),
             Err(RequestError::Path(PathError::Blocked)) => {
                 return Ok(ToolOutput::err(
                     "caminho recusado: pasta protegida (segredos ou dados do Ultron)",
@@ -529,7 +543,7 @@ impl<A: AuditSink> NativeEngine<A> {
 
         if let PolicyDecision::RequireApproval { reason, .. } = &decision {
             decision = self
-                .ask_approval(session_id, cause, &request, call, reason, cancel)
+                .ask_approval(session_id, cause, &request, call, reason, &context, cancel)
                 .await?;
         }
 
@@ -556,6 +570,7 @@ impl<A: AuditSink> NativeEngine<A> {
     /// Pausa o turno e pergunta ao humano (achado A5). Aprovado, concede a
     /// aprovação para esta chamada exata e decide de novo: quem libera a
     /// execução continua sendo o `PolicyEngine`.
+    #[allow(clippy::too_many_arguments)]
     async fn ask_approval(
         &self,
         session_id: Uuid,
@@ -563,6 +578,7 @@ impl<A: AuditSink> NativeEngine<A> {
         request: &PolicyRequest,
         call: &ToolUseCall,
         reason: &str,
+        context: &CallContext,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<PolicyDecision, NativeError> {
         let approval = ApprovalRequest {
@@ -573,6 +589,9 @@ impl<A: AuditSink> NativeEngine<A> {
             input: redact_json(&call.input),
             call_hash: request.call_hash(),
             reason: reason.to_owned(),
+            target: request.target().map(str::to_owned),
+            grant_key: context.grant_key.clone(),
+            grant_blocked: context.grant_blocked,
         };
         let approval_id = approval.approval_id;
         let response = if self.approvals.standing_approval(&approval) {

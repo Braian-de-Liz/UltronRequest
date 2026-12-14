@@ -93,7 +93,12 @@ Isso não é defeito: parte é a base já pronta e testada para os próximos pas
 - A decisão de aprovar com prazo (`UiApprovalGate`) mora no app e vale por conversa e
   ferramenta, não por parâmetros: chamadas seguintes da mesma ferramenta passam com
   **parâmetros diferentes** durante o prazo (a aprovação "pelo prazo" não está presa ao
-  hash). Está documentado e restrito a ferramentas sem efeito externo.
+  hash). Está documentado e restrito a ferramentas sem efeito externo. Exceções: tecla
+  destrutiva fica presa à janela e `launch_app` ao programa (`grant_key`), e o classificador
+  de entradas veta o prazo em terminal, administrador e apps sensíveis.
+- `type_text` e `press_keys` são L1 em programa comum (Fase 3 de `PLANO-AUTONOMIA.md`); o
+  classificador olha só o programa da janela, não o conteúdo (página de login no navegador
+  não conta como app sensível). No macOS não identifica a janela e por isso sempre pede.
 - `ultron-voice::VoiceProfileStore::path_for` usa o `id` como nome de arquivo (`../`
   escaparia). Não é usado no app.
 - `McpServer` loopback: 404 e 413 antes da checagem de token; `approval_server` lê o corpo

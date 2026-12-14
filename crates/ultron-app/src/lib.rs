@@ -17,6 +17,7 @@ pub mod config;
 pub mod dto;
 pub mod external_mcp;
 pub mod gateway;
+pub mod input_policy;
 pub mod memory;
 pub mod piper_setup;
 pub mod procedures;

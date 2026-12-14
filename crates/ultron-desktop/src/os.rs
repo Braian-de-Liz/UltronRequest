@@ -24,6 +24,20 @@ pub struct ProcessInfo {
     pub name: String,
 }
 
+/// Janela onde uma entrada simulada (digitar, teclar, clicar) cairia, com o
+/// dono dela. Base do classificador que decide se a entrada pede aprovação.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputTarget {
+    pub id: String,
+    pub title: String,
+    /// Executável sem extensão; vazio se não deu para saber.
+    pub process: String,
+    /// Classe da janela (Windows); vazio fora dele.
+    pub class: String,
+    /// Programa rodando como administrador, ou impossível de saber.
+    pub elevated: bool,
+}
+
 /// Porta portátil de operação do sistema operacional (NFR-007).
 pub trait OsOperator: Send + Sync + std::fmt::Debug {
     fn list_windows(&self) -> Result<Vec<WindowInfo>, DesktopError>;
@@ -54,6 +68,17 @@ pub trait OsOperator: Send + Sync + std::fmt::Debug {
     }
 
     fn type_text(&self, window_id: &str, text: &str) -> Result<(), DesktopError>;
+
+    /// Janela que receberia uma entrada simulada: a indicada (mesma busca
+    /// de `type_text`) ou, com `None`, a que está em primeiro plano. Erro
+    /// quando não dá para saber (quem chama deve falhar fechado).
+    fn input_target(&self, window: Option<&str>) -> Result<InputTarget, DesktopError> {
+        let _ = window;
+        Err(DesktopError::Unsupported(String::from(
+            "identificar a janela-alvo neste operador",
+        )))
+    }
+
     fn list_processes(&self) -> Result<Vec<ProcessInfo>, DesktopError>;
     fn launch_app(&self, app: &str, args: &[String]) -> Result<u32, DesktopError>;
 
@@ -98,6 +123,8 @@ struct FakeOsState {
     typed_by_window: HashMap<String, Vec<String>>,
     clicked: Vec<(String, String)>,
     keys: Vec<(Option<String>, String)>,
+    /// Dono de cada janela: (programa, elevado).
+    owners: HashMap<String, (String, bool)>,
     next_pid: u32,
 }
 
@@ -126,6 +153,24 @@ impl FakeOsOperator {
                 title: title.into(),
                 elements: elements.iter().map(|s| (*s).to_owned()).collect(),
             });
+    }
+
+    /// Diz de qual programa é a janela (e se roda como administrador). Sem
+    /// isso, a janela não tem programa conhecido.
+    pub fn set_window_owner(&self, id: &str, process: &str, elevated: bool) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .owners
+            .insert(id.to_owned(), (process.to_owned(), elevated));
+    }
+
+    /// Põe a janela em primeiro plano (sem registrar uma ação).
+    pub fn set_foreground(&self, id: &str) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .focused_window = Some(id.to_owned());
     }
 
     pub fn focused_window(&self) -> Option<String> {
@@ -240,6 +285,33 @@ impl OsOperator for FakeOsOperator {
             .or_default()
             .push(text.to_owned());
         Ok(())
+    }
+
+    fn input_target(&self, window: Option<&str>) -> Result<InputTarget, DesktopError> {
+        let found = match window {
+            Some(query) => crate::native_os::find_window(self.list_windows()?, query)?,
+            None => {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let id = state.focused_window.clone().ok_or_else(|| {
+                    DesktopError::TargetNotFound(String::from("nenhuma janela em foco"))
+                })?;
+                state
+                    .windows
+                    .iter()
+                    .find(|w| w.id == id)
+                    .cloned()
+                    .ok_or(DesktopError::TargetNotFound(id))?
+            }
+        };
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (process, elevated) = state.owners.get(&found.id).cloned().unwrap_or_default();
+        Ok(InputTarget {
+            id: found.id,
+            title: found.title,
+            process,
+            class: String::new(),
+            elevated,
+        })
     }
 
     fn list_processes(&self) -> Result<Vec<ProcessInfo>, DesktopError> {

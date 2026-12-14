@@ -57,7 +57,7 @@ use windows::Win32::UI::Shell::{
     SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClientRect,
+    BringWindowToTop, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetClientRect,
     GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOPMOST, IsIconic, IsWindow,
     IsWindowVisible, IsZoomed, PW_RENDERFULLCONTENT, PostMessageW, SM_CXVIRTUALSCREEN,
@@ -75,7 +75,7 @@ use windows::Win32::System::Shutdown::LockWorkStation;
 
 use crate::{
     Capture, Chord, ErrorKind, Process, Result, StartApp, Stroke, Volume, WinError, Window,
-    best_match,
+    WindowOwner, best_match,
 };
 
 /// Quanto esperar a busca de um elemento (árvores grandes, como navegadores).
@@ -232,6 +232,49 @@ fn window_title(h: HWND) -> String {
     // SAFETY: o buffer tem `len + 1` posições e a API recebe esse tamanho.
     let copied = unsafe { GetWindowTextW(h, &mut buffer) };
     String::from_utf16_lossy(&buffer[..copied.max(0) as usize]).replace(['\t', '\r', '\n'], " ")
+}
+
+fn window_class(h: HWND) -> String {
+    let mut buffer = [0u16; 256];
+    // SAFETY: o buffer local tem 256 posições e a API recebe esse tamanho.
+    let copied = unsafe { GetClassNameW(h, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..copied.max(0) as usize])
+}
+
+pub fn window_owner(target: Option<isize>) -> Result<WindowOwner> {
+    on_thread(None, move || {
+        let h = match target {
+            Some(raw) => hwnd(raw),
+            None => {
+                let h = foreground();
+                if h.0.is_null() {
+                    return Err(WinError::new(
+                        ErrorKind::NotFound,
+                        "nenhuma janela em primeiro plano",
+                    ));
+                }
+                // A janela de nível superior, não um controle filho.
+                // SAFETY: consulta só de leitura.
+                let root = unsafe { GetAncestor(h, GA_ROOT) };
+                if root.0.is_null() { h } else { root }
+            }
+        };
+        ensure_window(h)?;
+        let pid = window_pid(h);
+        // Sem acesso ao processo: falha fechada, conta como elevado.
+        let elevated = match open_process(pid) {
+            Some(process) => elevated(process.0),
+            None => true,
+        };
+        Ok(WindowOwner {
+            hwnd: h.0 as isize,
+            pid,
+            process: process_name(pid).unwrap_or_default(),
+            title: window_title(h),
+            class: window_class(h),
+            elevated,
+        })
+    })
 }
 
 fn window_pid(h: HWND) -> u32 {

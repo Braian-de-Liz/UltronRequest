@@ -9,8 +9,9 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ultron_security::{
-    AuditDecision, AuditEntry, AuditError, AuditSink, AutonomyProfile, PathError, PolicyConfig,
-    PolicyDecision, PolicyEngine, PolicyRequest, RequestError, RiskLevel, ToolCall, ToolRule,
+    AuditDecision, AuditEntry, AuditError, AuditSink, AutonomyProfile, Escalation, PathError,
+    PolicyConfig, PolicyDecision, PolicyEngine, PolicyRequest, RequestError, RiskLevel, ToolCall,
+    ToolRule,
 };
 use uuid::Uuid;
 
@@ -528,4 +529,83 @@ fn audit_cannot_be_disabled_by_a_tool() {
     let request = request_in(dir.path(), 1, "disable_audit", json!({})).unwrap();
     assert!(engine.decide(&request, at(0)).is_allowed());
     assert_eq!(audit.entries().len(), 1);
+}
+
+#[test]
+fn escalation_only_raises_risk_and_never_lowers_it() {
+    let dir = TempDir::new().unwrap();
+    let typing = |escalation: Option<Escalation>| {
+        request_in(
+            dir.path(),
+            1,
+            "type_text",
+            json!({ "window": "x", "text": "oi" }),
+        )
+        .unwrap()
+        .with_context(Some(String::from("pwsh — Terminal")), escalation)
+    };
+    let terminal = Escalation {
+        risk: RiskLevel::L2,
+        reason: "terminal",
+    };
+
+    for profile in [
+        AutonomyProfile::Assisted,
+        AutonomyProfile::TrustedProject,
+        AutonomyProfile::AutonomousSandbox,
+    ] {
+        let (mut engine, audit) =
+            make_engine(config(profile, &[("type_text", RiskLevel::L1, false)]));
+        assert!(
+            engine.decide(&typing(None), at(0)).is_allowed(),
+            "{profile:?}"
+        );
+        // Elevada, pede aprovação em todo perfil, inclusive no sandbox, e
+        // o motivo é o do classificador.
+        assert_eq!(
+            engine.decide(&typing(Some(terminal)), at(0)).reason(),
+            "terminal",
+            "{profile:?}"
+        );
+        assert!(matches!(
+            engine.decide(&typing(Some(terminal)), at(0)),
+            PolicyDecision::RequireApproval { .. }
+        ));
+        // O alvo vai para a auditoria.
+        assert_eq!(
+            audit.entries()[0].target.as_deref(),
+            Some("pwsh — Terminal")
+        );
+    }
+
+    // Escalada abaixo da regra não rebaixa nada.
+    let (mut engine, _audit) = make_engine(config(
+        AutonomyProfile::Assisted,
+        &[("type_text", RiskLevel::L2, false)],
+    ));
+    let lower = Escalation {
+        risk: RiskLevel::L1,
+        reason: "baixo",
+    };
+    assert!(matches!(
+        engine.decide(&typing(Some(lower)), at(0)),
+        PolicyDecision::RequireApproval {
+            reason: "requer aprovação humana",
+            ..
+        }
+    ));
+
+    // Escalada a L3 nega.
+    let (mut engine, _audit) = make_engine(config(
+        AutonomyProfile::Assisted,
+        &[("type_text", RiskLevel::L1, false)],
+    ));
+    let forbidden = Escalation {
+        risk: RiskLevel::L3,
+        reason: "proibido",
+    };
+    assert!(matches!(
+        engine.decide(&typing(Some(forbidden)), at(0)),
+        PolicyDecision::Deny { .. }
+    ));
 }

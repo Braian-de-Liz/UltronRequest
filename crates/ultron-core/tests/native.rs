@@ -968,3 +968,67 @@ async fn tool_images_reach_the_model_once_and_stay_out_of_history() {
             .all(|e| !e.event.payload.to_string().contains("iVBORw0KGgo"))
     );
 }
+
+/// Eleva `Read` para aprovação, como o classificador do app faz ao digitar
+/// num terminal.
+#[derive(Debug)]
+struct TerminalClassifier;
+
+impl ultron_core::CallClassifier for TerminalClassifier {
+    fn classify(&self, tool: &str, _input: &serde_json::Value) -> ultron_core::CallContext {
+        if tool != "Read" {
+            return ultron_core::CallContext::default();
+        }
+        ultron_core::CallContext {
+            target: Some(String::from("pwsh — Terminal")),
+            escalation: Some(ultron_security::Escalation {
+                risk: RiskLevel::L2,
+                reason: "terminal executa comandos",
+            }),
+            grant_key: Some(String::from("window:0x1")),
+            grant_blocked: true,
+        }
+    }
+}
+
+#[tokio::test]
+async fn classifier_escalates_a_free_tool_and_its_context_reaches_the_modal_and_audit() {
+    let h = NativeHarness::new().await;
+    h.tools.set_output("Read", ToolOutput::ok("conteúdo"));
+    let llm = Arc::new(ScriptedLlm::new("anthropic"));
+    llm.push_turn(vec![
+        LlmEvent::ToolUse {
+            call_id: "c_read".to_owned(),
+            name: "Read".to_owned(),
+            input: json!({ "file_path": "a.txt" }),
+        },
+        LlmEvent::Done {
+            stop_reason: StopReason::ToolUse,
+        },
+    ]);
+    llm.push_turn(final_turn("Não li."));
+    let gate = Arc::new(ScriptedApprovals::always(ApprovalResponse::Denied));
+    let engine = h
+        .engine(
+            llm.clone(),
+            h.policy_config(),
+            NativeConfig::new("m", h.dir.path()),
+        )
+        .with_approval_gate(gate.clone())
+        .with_classifier(Arc::new(TerminalClassifier));
+    let session = h.core.sessions().create("classificar").await.unwrap();
+
+    engine.send(session.id, "leia a.txt").await.unwrap();
+
+    let asked = gate.requests();
+    assert_eq!(asked.len(), 1, "Read é L1, mas o classificador elevou");
+    assert_eq!(asked[0].reason, "terminal executa comandos");
+    assert_eq!(asked[0].target.as_deref(), Some("pwsh — Terminal"));
+    assert_eq!(asked[0].grant_key.as_deref(), Some("window:0x1"));
+    assert!(asked[0].grant_blocked);
+    assert!(h.tools.executed().is_empty(), "negado não executa");
+    assert_eq!(
+        h.audit.entries()[0].target.as_deref(),
+        Some("pwsh — Terminal")
+    );
+}

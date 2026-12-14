@@ -38,8 +38,9 @@ Pendente:
 - Indicador na bandeja (item 15); hoje o aviso é o terminal e a frase "Ultron ouvindo".
 - A trava só impede dois `ultron listen`. O app desktop não a respeita: não rode os dois
   ao mesmo tempo na mesma pasta de dados.
-- Enquanto a Fase 3 de autonomia não sair, `type_text`, `press_keys` e `launch_app`
-  continuam pedindo aprovação.
+- Com a Fase 3 de autonomia, `type_text` e `press_keys` em programas comuns não pedem
+  mais aprovação; em terminal, administrador, apps sensíveis e teclas destrutivas, e em
+  `launch_app`, pedem (no modo sem janela: terminal ou negar com aviso).
 
 ## Objetivo
 

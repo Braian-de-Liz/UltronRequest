@@ -2,6 +2,7 @@
 
 use crate::{
     Capture, Chord, ErrorKind, Placement, Process, Result, StartApp, Volume, WinError, Window,
+    WindowOwner,
 };
 
 fn unsupported<T>() -> Result<T> {
@@ -12,6 +13,10 @@ fn unsupported<T>() -> Result<T> {
 }
 
 pub fn list_windows() -> Result<Vec<Window>> {
+    unsupported()
+}
+
+pub fn window_owner(_hwnd: Option<isize>) -> Result<WindowOwner> {
     unsupported()
 }
 

@@ -172,6 +172,7 @@ impl<A: AuditSink> PolicyEngine<A> {
             decision: decision.kind(),
             reason: decision.reason().to_owned(),
             approval_id,
+            target: request.target().map(str::to_owned),
         };
         match self.audit.record(&entry) {
             Ok(()) => decision,
@@ -193,6 +194,10 @@ impl<A: AuditSink> PolicyEngine<A> {
         } else {
             rule.risk
         };
+        // O classificador do app só eleva o risco, nunca o rebaixa.
+        let escalated = request.escalation().filter(|e| e.risk > risk);
+        let risk = escalated.map_or(risk, |e| e.risk);
+        let approval_reason = escalated.map_or("requer aprovação humana", |e| e.reason);
 
         match (self.config.profile, risk) {
             (_, RiskLevel::L3) => PolicyDecision::deny("ação proibida pela política"),
@@ -203,12 +208,14 @@ impl<A: AuditSink> PolicyEngine<A> {
                 PolicyDecision::deny("perfil Observer não executa ações")
             }
             (_, RiskLevel::L0 | RiskLevel::L1) => PolicyDecision::allow("operação permitida"),
-            (AutonomyProfile::AutonomousSandbox, RiskLevel::L2) if !rule.external_effect => {
+            (AutonomyProfile::AutonomousSandbox, RiskLevel::L2)
+                if !rule.external_effect && escalated.is_none() =>
+            {
                 PolicyDecision::allow("operação dentro do sandbox autônomo")
             }
             (_, RiskLevel::L2) => PolicyDecision::RequireApproval {
                 call_hash: request.call_hash(),
-                reason: "requer aprovação humana",
+                reason: approval_reason,
             },
         }
     }

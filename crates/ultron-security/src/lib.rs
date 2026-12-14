@@ -27,4 +27,4 @@ pub use path::{
     FileScope, PathError, ScopeHandle, is_within, normalize_in, normalize_under, strip_verbatim,
 };
 pub use redact::{redact_json, redact_text};
-pub use request::{PolicyRequest, RequestError, ToolCall};
+pub use request::{Escalation, PolicyRequest, RequestError, ToolCall};

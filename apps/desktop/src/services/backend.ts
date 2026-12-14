@@ -135,6 +135,8 @@ export interface ApprovalDto {
   reason: string;
   /** Aceita aprovação com prazo (ausente em Cores antigos). */
   grantable?: boolean;
+  /** Programa e título da janela-alvo (digitar, teclar). */
+  target?: string;
 }
 
 export interface AuditDto {

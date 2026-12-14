@@ -42,6 +42,31 @@ pub struct AppConfig {
     /// Segundos de conversa parada até o Ultron gravar o resumo dela na
     /// memória. `0` desliga. `ULTRON_MEMORY_IDLE_SECS` substitui.
     pub memory_idle_secs: u64,
+    /// Operador do computador (janelas, teclado).
+    pub desktop: DesktopSettings,
+}
+
+/// Ajustes do operador do computador.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopSettings {
+    /// Programas (nome do executável, sem `.exe`) em que digitar ou teclar
+    /// sempre pede aprovação, sem aprovação por prazo: gerenciadores de
+    /// senha, telas de login e de elevação. Substitui a lista padrão; terminais,
+    /// a caixa Executar e programas como administrador pedem sempre, fora
+    /// desta lista.
+    pub sensitive_apps: Vec<String>,
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        Self {
+            sensitive_apps: crate::input_policy::DEFAULT_SENSITIVE_APPS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        }
+    }
 }
 
 /// Atalho global padrão: Win+Alt+U.
@@ -67,6 +92,7 @@ impl Default for AppConfig {
             emergency_hotkey: String::from(DEFAULT_EMERGENCY_HOTKEY),
             mcp_servers: Vec::new(),
             memory_idle_secs: crate::recall::DEFAULT_IDLE.as_secs(),
+            desktop: DesktopSettings::default(),
         }
     }
 }

@@ -67,14 +67,52 @@ Deny em Allow); grava a decisão na auditoria e, **se a gravação falhar, nega*
 
 ### Aprovação com prazo ("Aprovar por 15 min", `ultron-app/src/approvals.rs`)
 
-`UiApprovalGate`: guarda pedidos pendentes (`oneshot`) e *grants* `(sessão, ferramenta)`
-até um prazo (`GRANT_MINUTES = 15`, teto `MAX_GRANT_MINUTES = 60`). Chamadas seguintes da
-**mesma ferramenta na mesma conversa** passam sem perguntar (evento
-`approval.auto_approved`, aparece como "Pelo prazo" no "Hoje"). Só vale para
-ferramentas "concedíveis" (`grantable_tools`): regras **sem** efeito externo, sem
-curinga, e diferentes de `Bash`. Portanto **nunca** para `type_text`, `press_keys`,
+`UiApprovalGate`: guarda pedidos pendentes (`oneshot`) e *grants*
+`(sessão, ferramenta, chave)` até um prazo (`GRANT_MINUTES = 15`, teto
+`MAX_GRANT_MINUTES = 60`). Chamadas seguintes da **mesma ferramenta na mesma conversa, com
+a mesma chave** passam sem perguntar (evento `approval.auto_approved`, aparece como "Pelo
+prazo" no "Hoje"). Só vale para ferramentas "concedíveis" (`grantable_tools`): regras
+**sem** efeito externo, sem curinga, e diferentes de `Bash`. Portanto **nunca** para
 `cli_run`, `power`, ferramentas `ext_*`, `mcp__*` e o terminal do Claude. A aba "Hoje"
 lista os grants e `revoke_grants` apaga todos.
+
+A chave e o veto vêm do classificador de entradas (seção 3.1): `grant_key` restringe o
+prazo (a mesma janela, para tecla destrutiva; o mesmo programa, para `launch_app`) e
+`grant_blocked` recusa o prazo para aquela chamada (terminal, Executar, administrador, app
+sensível, janela desconhecida, `launch_app` de shell ou interpretador). Um grant existente
+também não cobre uma chamada vetada.
+
+### 3.1 Classificador de entradas simuladas (`ultron-app/src/input_policy.rs`)
+
+`type_text` e `press_keys` são **L1** (passam sem aprovação, auditados). Antes de cada
+decisão, `InputPolicy` (porta `CallClassifier` do Core, usada pelo motor Nativo e pelo
+gateway MCP) resolve a janela-alvo pelo `OsOperator::input_target` (a indicada ou, sem
+`window`, a do primeiro plano) e devolve um `CallContext`:
+
+| Situação | Risco | Prazo |
+| -------- | ----- | ----- |
+| Programa comum | L1 (sem aprovação) | — |
+| Janela ou programa não identificado (falha fechada) | L2 | nunca |
+| Programa rodando como administrador (ou token ilegível) | L2 | nunca |
+| Terminal ou shell (`cmd`, `powershell`, `pwsh`, `WindowsTerminal`, `bash`, `wsl`…) | L2 | nunca |
+| Caixa Executar (`explorer`, classe `#32770`, título Executar/Run) | L2 | nunca |
+| App sensível (`desktop.sensitive_apps`) | L2 | nunca |
+| Tecla destrutiva em `press_keys` (`alt+f4`, `win+r`, `win+x`, `delete`, `shift+delete`, `ctrl+shift+delete`, `ctrl+alt+delete`) | L2 | só na mesma janela |
+| Só teclas de mídia/volume | L1 | — |
+
+`PolicyRequest::with_context` leva o risco mínimo (`Escalation`) ao `PolicyEngine`, que
+**só eleva** a regra (nunca rebaixa) e não libera a escalada nem no sandbox autônomo. O motivo
+do modal é o do classificador. O alvo (`programa — título`, com segredos mascarados) vai
+para o `AuditEntry.target` de `type_text`, `press_keys`, `click_element` e `focus_window`, e
+para o modal.
+
+Na execução, `AppTools` chama `InputPolicy::confirm`: resolve a janela de novo e recusa
+se ela mudou desde a checagem (o foco pode trocar entre decidir e teclar) ou se a chamada
+não passou pela checagem e a janela pede aprovação.
+
+**Limites:** o classificador olha o programa, não o conteúdo (uma página de login no
+navegador não é "app sensível"). No macOS e no Linux sem `xdotool` não há como identificar a
+janela, então digitar e teclar continuam pedindo aprovação.
 
 `resolve(id, approved)` devolve `false` para id inexistente ou já resolvido (nada é
 aprovado por engano). Um turno abandonado remove o próprio pedido (`Cleanup`).

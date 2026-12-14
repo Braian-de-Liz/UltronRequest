@@ -50,6 +50,21 @@ impl Window {
     }
 }
 
+/// Quem é dono de uma janela: usado para decidir se digitar ou teclar nela
+/// pede aprovação (terminal, programa como administrador, app sensível).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowOwner {
+    pub hwnd: isize,
+    pub pid: u32,
+    /// Nome do executável sem extensão, vazio se inacessível.
+    pub process: String,
+    pub title: String,
+    /// Classe da janela (`#32770` para caixas de diálogo como Executar).
+    pub class: String,
+    /// Roda como administrador, ou não deu para saber (falha fechada).
+    pub elevated: bool,
+}
+
 /// Imagem capturada: pixels BGRA de cima para baixo, `width * height * 4`
 /// bytes (o formato nativo do GDI; o canal alfa não é usado).
 #[derive(Clone, PartialEq, Eq)]
@@ -318,6 +333,11 @@ pub fn list_windows() -> Result<Vec<Window>> {
 
 pub fn list_processes() -> Result<Vec<Process>> {
     sys::list_processes()
+}
+
+/// Dono da janela indicada, ou da que está em primeiro plano (`None`).
+pub fn window_owner(hwnd: Option<isize>) -> Result<WindowOwner> {
+    sys::window_owner(hwnd)
 }
 
 /// Traz a janela para a frente (restaura se minimizada). Recusa as janelas

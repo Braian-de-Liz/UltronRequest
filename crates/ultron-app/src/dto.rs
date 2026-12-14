@@ -177,6 +177,9 @@ pub struct ApprovalDto {
     /// Aceita aprovação com prazo (sem efeito externo).
     #[serde(default)]
     pub grantable: bool,
+    /// Programa e título da janela onde a ação cairia.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 impl From<ApprovalRequest> for ApprovalDto {
@@ -190,6 +193,7 @@ impl From<ApprovalRequest> for ApprovalDto {
             call_hash: r.call_hash,
             reason: r.reason,
             grantable: false,
+            target: r.target,
         }
     }
 }

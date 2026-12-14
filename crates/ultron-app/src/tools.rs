@@ -25,6 +25,7 @@ use ultron_security::{RiskLevel, ScopeHandle, ToolRule, normalize_in};
 use crate::agenda::{Agenda, AgendaKind, Repeat, now_line, parse_when};
 use crate::cli_anything::{self, Harness};
 use crate::external_mcp::ExternalMcps;
+use crate::input_policy::InputPolicy;
 use crate::procedures::Procedures;
 use crate::recall::ConversationMemory;
 
@@ -126,11 +127,14 @@ pub fn default_tool_rules() -> Vec<ToolRule> {
         // (`powershell -c ...`), então `launch_app` segue pedindo aprovação.
         rule(OPEN_APP, RiskLevel::L1, false),
         rule(LAUNCH_APP, RiskLevel::L2, false),
-        // Clicar é o gesto comum de operar um programa: auditado, sem
-        // aprovação. Digitar e teclar (enviar, apagar, atalhos) seguem pedindo.
+        // Clicar, digitar e teclar num programa comum: auditado, sem
+        // aprovação. O classificador (`input_policy`) olha a janela-alvo e
+        // eleva para aprovação em terminal, caixa Executar, programa como
+        // administrador, app sensível ou tecla destrutiva; sem identificar a
+        // janela, também pede (falha fechada).
         rule(CLICK_ELEMENT, RiskLevel::L1, false),
-        rule(TYPE_TEXT, RiskLevel::L2, true),
-        rule(PRESS_KEYS, RiskLevel::L2, true),
+        rule(TYPE_TEXT, RiskLevel::L1, false),
+        rule(PRESS_KEYS, RiskLevel::L1, false),
         // Só olha, mas a imagem vai para o provedor do modelo e pode mostrar
         // o que estiver aberto: L1 (o perfil Observador nega).
         rule(SCREENSHOT, RiskLevel::L1, false),
@@ -220,6 +224,9 @@ pub struct AppTools {
     /// Parada de emergência: enquanto ligada, nenhuma ferramenta que age no
     /// computador (clicar, digitar, abrir, fechar...) executa.
     halted: Arc<AtomicBool>,
+    /// Confere, na hora de digitar ou teclar, se a janela ainda é a que a
+    /// política checou.
+    input_policy: Option<Arc<InputPolicy>>,
 }
 
 /// Como era o arquivo antes de uma escrita do Ultron.
@@ -258,6 +265,7 @@ impl AppTools {
             agenda: None,
             procedures: None,
             halted: Arc::new(AtomicBool::new(false)),
+            input_policy: None,
         }
     }
 
@@ -611,6 +619,13 @@ impl AppTools {
         self
     }
 
+    /// Classificador de entradas simuladas: na execução, confere se a
+    /// janela de `type_text` e `press_keys` ainda é a checada pela política.
+    pub fn with_input_policy(mut self, policy: Arc<InputPolicy>) -> Self {
+        self.input_policy = Some(policy);
+        self
+    }
+
     pub fn with_os(mut self, os: Arc<dyn OsOperator>) -> Self {
         self.os = Some(os);
         self
@@ -815,6 +830,9 @@ impl AppTools {
 
     fn os_call(&self, tool: &str, input: &Value) -> Result<String, String> {
         let os = self.os()?;
+        if let Some(policy) = &self.input_policy {
+            policy.confirm(tool, input)?;
+        }
         match tool {
             LIST_PROCESSES => {
                 let mut procs = os.list_processes().map_err(|e| e.to_string())?;
@@ -1311,7 +1329,7 @@ impl AppTools {
             ));
             defs.push(def(
                 LAUNCH_APP,
-                "Abre um programa (sem shell) com argumentos: executável ou caminho; no Windows também o nome no menu Iniciar (apps da Store) ou um atalho. Pede aprovação do usuário; para só abrir um programa ou um endereço web, use open_app.",
+                "Abre um programa (sem shell) com argumentos: executável ou caminho; no Windows também o nome no menu Iniciar (apps da Store) ou um atalho. Pede aprovação do usuário (o usuário pode aprovar o mesmo programa por 15 minutos, exceto shells e interpretadores); para só abrir um programa ou um endereço web, use open_app.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1323,7 +1341,7 @@ impl AppTools {
             ));
             defs.push(def(
                 TYPE_TEXT,
-                "Digita um texto na janela indicada (id ou parte do título; se várias casarem, use o id). Nunca digita nas janelas do próprio Ultron. Pede aprovação.",
+                "Digita um texto na janela indicada (id ou parte do título; se várias casarem, use o id). Nunca digita nas janelas do próprio Ultron. Não pede aprovação em programas comuns; pede em terminal, caixa Executar, programa como administrador e apps sensíveis (senhas, login).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1335,7 +1353,7 @@ impl AppTools {
             ));
             defs.push(def(
                 PRESS_KEYS,
-                "Pressiona teclas e atalhos, como um teclado: \"enter\", \"ctrl+s\", \"alt+tab\", \"win+r\", \"ctrl+shift+esc\"; vários em sequência separados por espaço (\"ctrl+a delete\"). Nomes: letras, números, f1-f24, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, volumeup/volumedown/mute, playpause. Com 'window' (id ou parte do título) foca a janela antes; sem, vale para a janela em foco, e é recusado se ela for o próprio Ultron. Prefira sempre informar 'window'. Para fechar janelas use close_window e para movê-las move_window, nunca alt+f4 ou win+setas. Pede aprovação.",
+                "Pressiona teclas e atalhos, como um teclado: \"enter\", \"ctrl+s\", \"alt+tab\", \"win+r\", \"ctrl+shift+esc\"; vários em sequência separados por espaço (\"ctrl+a delete\"). Nomes: letras, números, f1-f24, enter, tab, esc, space, backspace, delete, home, end, pageup, pagedown, up/down/left/right, volumeup/volumedown/mute, playpause. Com 'window' (id ou parte do título) foca a janela antes; sem, vale para a janela em foco, e é recusado se ela for o próprio Ultron. Prefira sempre informar 'window'. Para fechar janelas use close_window e para movê-las move_window, nunca alt+f4 ou win+setas. Não pede aprovação em programas comuns; pede em terminal, caixa Executar, programa como administrador, apps sensíveis e teclas destrutivas (alt+f4, delete, win+r).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -1587,20 +1605,15 @@ mod tests {
             CLOSE_WINDOW,
             MOVE_WINDOW,
             CLICK_ELEMENT,
+            TYPE_TEXT,
+            PRESS_KEYS,
             WRITE_FILE,
             TRASH_FILE,
             UNDO_LAST_CHANGE,
         ] {
             assert_eq!(risk(tool), RiskLevel::L1, "{tool}");
         }
-        for tool in [
-            LAUNCH_APP,
-            TYPE_TEXT,
-            PRESS_KEYS,
-            CLI_RUN,
-            POWER,
-            SCHEDULE_TASK,
-        ] {
+        for tool in [LAUNCH_APP, CLI_RUN, POWER, SCHEDULE_TASK] {
             assert_eq!(risk(tool), RiskLevel::L2, "{tool}");
         }
     }

@@ -242,6 +242,9 @@ impl<A: AuditSink + Send + 'static> AcpPermissionHandler for AcpPolicy<A> {
             input: redact_json(&input),
             call_hash: parsed.call_hash(),
             reason: reason.to_owned(),
+            target: None,
+            grant_key: None,
+            grant_blocked: false,
         };
         let approval_id = approval.approval_id;
         match ask_human(&self.core, &self.gate, approval, self.wait).await {

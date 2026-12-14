@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use ultron_core::{ApprovalRequest, ApprovalResponse, UltronCore};
+use ultron_core::{ApprovalRequest, ApprovalResponse, CallClassifier, UltronCore};
 use ultron_mcp::{Tool, ToolError, ToolOutput, ToolSpec};
 use ultron_security::{
     AuditSink, AutonomyProfile, PolicyConfig, PolicyDecision, PolicyEngine, PolicyRequest,
@@ -104,6 +104,7 @@ pub struct ToolGate<A: AuditSink + Send + 'static> {
     root: PathBuf,
     scope: ScopeHandle,
     wait: Duration,
+    classifier: Option<Arc<dyn CallClassifier>>,
 }
 
 impl<A: AuditSink + Send + 'static> std::fmt::Debug for ToolGate<A> {
@@ -142,7 +143,15 @@ impl<A: AuditSink + Send + 'static> ToolGate<A> {
             root: root.into(),
             scope,
             wait,
+            classifier: None,
         }
+    }
+
+    /// Classificador das chamadas (alvo, risco mínimo, chave do prazo),
+    /// o mesmo do motor Nativo.
+    pub fn with_classifier(mut self, classifier: Arc<dyn CallClassifier>) -> Self {
+        self.classifier = Some(classifier);
+        self
     }
 
     /// Troca o perfil de autonomia (vale para as próximas chamadas).
@@ -172,6 +181,11 @@ impl<A: AuditSink + Send + 'static> ToolGate<A> {
         tool: &str,
         input: &Value,
     ) -> Result<(), String> {
+        let context = self
+            .classifier
+            .as_ref()
+            .map(|c| c.classify(tool, input))
+            .unwrap_or_default();
         let parsed = PolicyRequest::parse_in(
             ToolCall {
                 session_id,
@@ -187,7 +201,8 @@ impl<A: AuditSink + Send + 'static> ToolGate<A> {
             String::from(
                 "entrada recusada (caminho fora das pastas liberadas, pasta protegida ou inválida)",
             )
-        })?;
+        })?
+        .with_context(context.target.clone(), context.escalation);
 
         let reason = match self.decide(&parsed) {
             PolicyDecision::Allow { .. } => return Ok(()),
@@ -202,6 +217,9 @@ impl<A: AuditSink + Send + 'static> ToolGate<A> {
             input: redact_json(input),
             call_hash: parsed.call_hash(),
             reason: reason.to_owned(),
+            target: parsed.target().map(str::to_owned),
+            grant_key: context.grant_key,
+            grant_blocked: context.grant_blocked,
         };
         let approval_id = approval.approval_id;
         match ask_human(&self.core, &self.gate, approval, self.wait).await {
@@ -320,7 +338,8 @@ impl<A: AuditSink + Send + 'static> Tool for GatewayTool<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{LIST_WINDOWS, PRESS_KEYS, default_tool_rules};
+    use crate::tools::{LIST_WINDOWS, PRESS_KEYS, TYPE_TEXT, default_tool_rules};
+    use ultron_core::ApprovalGate;
     use ultron_core::{CoreConfig, Ports};
     use ultron_desktop::FakeOsOperator;
     use ultron_testkit::RecordingAudit;
@@ -340,20 +359,33 @@ mod tests {
             .unwrap();
         let os = Arc::new(FakeOsOperator::new());
         os.add_window("w1", "Bloco de Notas", &["Salvar"]);
+        os.set_window_owner("w1", "notepad", false);
+        os.add_window("w2", "Windows PowerShell", &[]);
+        os.set_window_owner("w2", "powershell", false);
         let gate = Arc::new(UiApprovalGate::new());
-        let tool_gate = Arc::new(ToolGate::new(
-            core,
-            gate.clone(),
-            profile,
-            RecordingAudit::default(),
-            "teste",
-            dir.path(),
-            ScopeHandle::default(),
-            Duration::from_secs(5),
-            default_tool_rules(),
+        gate.set_grantable(crate::app::grantable_tools(default_tool_rules().iter()));
+        let input_policy = Arc::new(crate::input_policy::InputPolicy::new(
+            Some(os.clone() as Arc<dyn ultron_desktop::OsOperator>),
+            &[],
         ));
+        let tool_gate = Arc::new(
+            ToolGate::new(
+                core,
+                gate.clone(),
+                profile,
+                RecordingAudit::default(),
+                "teste",
+                dir.path(),
+                ScopeHandle::default(),
+                Duration::from_secs(5),
+                default_tool_rules(),
+            )
+            .with_classifier(input_policy.clone()),
+        );
         let turns = Arc::new(ActiveTurns::default());
-        let app_tools = AppTools::new(dir.path()).with_os(os.clone());
+        let app_tools = AppTools::new(dir.path())
+            .with_os(os.clone())
+            .with_input_policy(input_policy);
         let tools = gateway_tools(&app_tools, tool_gate, turns.clone(), "antigravity-acp");
         Rig {
             os,
@@ -417,26 +449,105 @@ mod tests {
                 .contains("Bloco de Notas")
         );
 
-        // L2: o usuário nega no modal → a tecla não é pressionada.
+        // Teclar no terminal pede: o usuário nega no modal → nada acontece.
         let asked = answer(rig.gate.clone(), false);
         let denied = tool(&rig, PRESS_KEYS)
-            .call(json!({ "keys": "ctrl+s", "window": "w1" }))
+            .call(json!({ "keys": "enter", "window": "w2" }))
             .await;
         assert_eq!(asked.await.unwrap(), PRESS_KEYS);
         assert!(matches!(denied, Err(ToolError::Failed(m)) if m.contains("negado")));
         assert!(rig.os.pressed().is_empty());
 
-        // L2 aprovado → executa a chamada exata.
+        // Aprovado → executa a chamada exata.
         let asked = answer(rig.gate.clone(), true);
         tool(&rig, PRESS_KEYS)
-            .call(json!({ "keys": "ctrl+s", "window": "w1" }))
+            .call(json!({ "keys": "enter", "window": "w2" }))
             .await
             .unwrap();
         asked.await.unwrap();
         assert_eq!(
             rig.os.pressed(),
-            vec![(Some(String::from("w1")), String::from("ctrl+s"))]
+            vec![(Some(String::from("w2")), String::from("enter"))]
         );
+    }
+
+    #[tokio::test]
+    async fn digitar_em_programa_comum_passa_sem_modal_e_no_terminal_pergunta_sem_prazo() {
+        let rig = rig(AutonomyProfile::Assisted).await;
+        let _turn = rig.turns.begin("antigravity-acp", Uuid::now_v7());
+
+        tool(&rig, TYPE_TEXT)
+            .call(json!({ "window": "w1", "text": "oi" }))
+            .await
+            .unwrap();
+        assert!(rig.gate.pending().is_empty());
+        assert_eq!(rig.os.typed_in("w1"), vec![String::from("oi")]);
+
+        let gate = rig.gate.clone();
+        let seen = tokio::spawn(async move {
+            loop {
+                if let Some(req) = gate.pending().first().cloned() {
+                    let grantable = gate.grantable(&req);
+                    assert!(gate.resolve(req.approval_id, false));
+                    return (req, grantable);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let out = tool(&rig, TYPE_TEXT)
+            .call(json!({ "window": "w2", "text": "rm -r ~" }))
+            .await;
+        let (req, grantable) = seen.await.unwrap();
+        assert!(out.is_err());
+        assert!(!grantable, "terminal nunca aceita prazo");
+        assert_eq!(
+            req.target.as_deref(),
+            Some("powershell — Windows PowerShell")
+        );
+        assert!(req.reason.contains("terminal"));
+        assert!(rig.os.typed_in("w2").is_empty());
+    }
+
+    #[tokio::test]
+    async fn tecla_destrutiva_aprovada_por_prazo_vale_so_para_a_mesma_janela() {
+        let rig = rig(AutonomyProfile::Assisted).await;
+        let _turn = rig.turns.begin("antigravity-acp", Uuid::now_v7());
+        rig.os.add_window("w3", "Outro Bloco", &[]);
+        rig.os.set_window_owner("w3", "notepad", false);
+
+        let gate = rig.gate.clone();
+        let granter = tokio::spawn(async move {
+            loop {
+                if let Some(req) = gate.pending().first().cloned() {
+                    assert!(gate.grantable(&req));
+                    assert!(gate.resolve_for(req.approval_id, true, Some(15)));
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        tool(&rig, PRESS_KEYS)
+            .call(json!({ "keys": "delete", "window": "w1" }))
+            .await
+            .unwrap();
+        granter.await.unwrap();
+
+        // Mesma janela: passa sem perguntar.
+        tool(&rig, PRESS_KEYS)
+            .call(json!({ "keys": "delete", "window": "w1" }))
+            .await
+            .unwrap();
+        assert!(rig.gate.pending().is_empty());
+        assert_eq!(rig.os.pressed().len(), 2);
+
+        // Outra janela: pergunta de novo.
+        let asked = answer(rig.gate.clone(), false);
+        let out = tool(&rig, PRESS_KEYS)
+            .call(json!({ "keys": "delete", "window": "w3" }))
+            .await;
+        asked.await.unwrap();
+        assert!(out.is_err());
+        assert_eq!(rig.os.pressed().len(), 2);
     }
 
     #[tokio::test]

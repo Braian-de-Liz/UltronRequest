@@ -50,11 +50,16 @@ em qualquer perfil, exceto Observer que nega).
 | `move_window` | L1 | `title`, `x?`, `y?`, `width?`, `height?`, `state?` (`maximize`/`minimize`/`restore`) | Foca e posiciona; **nunca age no Ultron** |
 | `close_window` | L1 | `title` | Como o X da barra de título (`WM_CLOSE`); o programa pode perguntar se salva; **nunca fecha o Ultron** |
 | `open_app` | L1 | `app` | Só nome (executável no PATH ou app do menu Iniciar) ou `http(s)://`; caminhos, `.bat`, `.ps1`, `.msi`, `.url` etc. são recusados |
-| `launch_app` | **L2** | `app`, `args?` | Com argumentos, caminho ou atalho; sem shell; pede aprovação |
+| `launch_app` | **L2** | `app`, `args?` | Com argumentos, caminho ou atalho; sem shell; pede aprovação. Aceita "Aprovar por 15 min" para o **mesmo programa**, nunca para shells e interpretadores (`cmd`, `powershell`, `python`, `wscript`, `mshta`…) |
 | `click_element` | L1 | `window`, `element` (nome visível ou `"x,y"`) | Clique por nome (UI Automation) ou coordenada; após `screenshot` da janela, `x,y` são da imagem e o Ultron converte. Se outra janela cobre o ponto, não clica e diz quem cobre; **nunca clica no Ultron** |
-| `type_text` | **L2+ext** | `window`, `text` | Digita como teclado Unicode; **nunca digita no Ultron** |
-| `press_keys` | **L2+ext** | `keys`, `window?` | `enter`, `ctrl+s`, `alt+tab`, `win+r`, vários separados por espaço (até 32); sem `window`, recusa se a janela da frente for o Ultron |
+| `type_text` | L1* | `window`, `text` | Digita como teclado Unicode; **nunca digita no Ultron** |
+| `press_keys` | L1* | `keys`, `window?` | `enter`, `ctrl+s`, `alt+tab`, `win+r`, vários separados por espaço (até 32); sem `window`, recusa se a janela da frente for o Ultron |
 | `screenshot` | L1 | `window?` | PNG reduzido para até 1568 px no maior lado e ~1,15 megapixel; a imagem vale só para a rodada |
+
+\* L1 em programa comum; o classificador de entradas eleva para aprovação em terminal, caixa
+Executar, programa como administrador, app sensível, tecla destrutiva ou janela não
+identificada (`03-SEGURANCA.md`, seção 3.1). Na hora de agir, se a janela mudou desde a
+checagem, nada é digitado.
 
 **Como o `window`/`title` é resolvido** (`find_window` em `crates/ultron-desktop/src/native_os.rs`):
 id exato; senão título igual (com ou sem o ` [programa]` do fim); senão título que contém o

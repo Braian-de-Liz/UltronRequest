@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::error::DesktopError;
-use crate::os::{OsOperator, ProcessInfo, WindowInfo};
+use crate::os::{InputTarget, OsOperator, ProcessInfo, WindowInfo};
 use crate::screen::{PixelLayout, Screenshot, encode, from_png};
 
 const ATSPI_CLICK: &str = include_str!("helpers/atspi_click.py");
@@ -211,6 +211,19 @@ pub(crate) fn run_with_timeout(
 }
 
 /// Erro do `ultron-win` → erro do operador.
+/// O próprio Ultron roda como root (Linux)?
+fn running_as_root() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix("Uid:"))
+                .and_then(|uids| uids.split_whitespace().nth(1).map(|u| u == "0"))
+        })
+        .unwrap_or(false)
+}
+
 fn win_error(e: ultron_win::WinError) -> DesktopError {
     match e.kind {
         ultron_win::ErrorKind::NotFound => DesktopError::TargetNotFound(e.message),
@@ -456,6 +469,77 @@ impl OsOperator for NativeOsOperator {
         }
         Err(DesktopError::Unsupported(String::from(
             "atalhos de teclado neste sistema",
+        )))
+    }
+
+    fn input_target(&self, window: Option<&str>) -> Result<InputTarget, DesktopError> {
+        let window = window.map(str::trim).filter(|w| !w.is_empty());
+        if cfg!(target_os = "windows") {
+            let hwnd = window
+                .map(|w| self.input_window(w).and_then(|found| win_hwnd(&found)))
+                .transpose()?;
+            let owner = ultron_win::window_owner(hwnd).map_err(win_error)?;
+            if owner.pid == std::process::id() {
+                return Err(DesktopError::Failed(String::from(
+                    "a janela em foco é do próprio Ultron",
+                )));
+            }
+            return Ok(InputTarget {
+                id: ultron_win::format_id(owner.hwnd),
+                title: owner.title,
+                process: owner.process,
+                class: owner.class,
+                elevated: owner.elevated,
+            });
+        }
+        if cfg!(target_os = "linux") {
+            let (id, title) = match window {
+                Some(w) => {
+                    let found = self.window(w)?;
+                    (found.id, found.title)
+                }
+                None => {
+                    let raw = run("xdotool", &["getactivewindow"])?;
+                    let n: u64 = raw.trim().parse().map_err(|_| {
+                        DesktopError::Failed(String::from("janela em foco desconhecida"))
+                    })?;
+                    let id = format!("0x{n:08x}");
+                    let title = run("xdotool", &["getwindowname", &n.to_string()])
+                        .map(|t| t.trim().to_owned())
+                        .unwrap_or_default();
+                    (id, title)
+                }
+            };
+            let decimal = u64::from_str_radix(id.trim_start_matches("0x"), 16)
+                .map_err(|_| DesktopError::Failed(format!("id de janela inválido: {id}")))?;
+            let pid: u32 = run("xdotool", &["getwindowpid", &decimal.to_string()])?
+                .trim()
+                .parse()
+                .map_err(|_| {
+                    DesktopError::Failed(String::from("programa da janela desconhecido"))
+                })?;
+            let process = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|c| c.trim().to_owned())
+                .unwrap_or_default();
+            // Dono root (com o Ultron sem root) ou ilegível: conta como elevado.
+            let elevated = match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+                Ok(status) => status
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Uid:"))
+                    .and_then(|uids| uids.split_whitespace().nth(1))
+                    .is_none_or(|euid| euid == "0" && !running_as_root()),
+                Err(_) => true,
+            };
+            return Ok(InputTarget {
+                id,
+                title,
+                process,
+                class: String::new(),
+                elevated,
+            });
+        }
+        Err(DesktopError::Unsupported(String::from(
+            "identificar a janela-alvo neste sistema",
         )))
     }
 

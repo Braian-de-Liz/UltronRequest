@@ -14,8 +14,8 @@ pub use error::DesktopError;
 pub use ladder::{ActionObjective, ActionRung, AvailableCapabilities, select_rung};
 pub use native_os::{NativeOsOperator, find_window, parse_point, parse_ps, parse_wmctrl};
 pub use os::{
-    FakeOsOperator, OsOperator, ProcessInfo, SystemOsOperator, WindowInfo, system_tool_rules,
-    validate_system_tool_call,
+    FakeOsOperator, InputTarget, OsOperator, ProcessInfo, SystemOsOperator, WindowInfo,
+    system_tool_rules, validate_system_tool_call,
 };
 pub use procedures::{ProcedureRecorder, ProcedureStep, RecordedProcedure, replay_procedure};
 pub use screen::{PixelLayout, Screenshot};
